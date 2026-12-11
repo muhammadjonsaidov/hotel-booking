@@ -72,6 +72,8 @@ public class RedisStreamBroker implements OutboxRelay.Publisher {
      */
     public List<Delivery> read() {
         for (String start : List.of("0", ">")) {
+            /* Every read overload takes generic varargs (StreamOffset<K>...); one offset is passed, so the array is safe. */
+            @SuppressWarnings("unchecked")
             List<MapRecord<String, Object, Object>> entries = redis.opsForStream().read(Consumer.from(GROUP, CONSUMER),
                 StreamReadOptions.empty().count(10), StreamOffset.create(STREAM, ReadOffset.from(start)));
             List<Delivery> deliveries = new ArrayList<>();
