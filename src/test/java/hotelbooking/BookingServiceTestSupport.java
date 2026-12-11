@@ -30,10 +30,9 @@ public final class BookingServiceTestSupport {
         return new DateRange(LocalDate.of(2026, 11, checkIn), LocalDate.of(2026, 11, checkOut));
     }
 
-    // The only place that builds the service, so construction changes stay in one place.
-    // P12c Step 3: a booking is a saga - hold, charge, confirm - so the fixture books through one, on a
-    // hotel kept in memory: the store, the keys, saga_runs, the front desk and the card company with the
-    // four guests' accounts. book() answers as the saga does: "Booked R101", "Unavailable", "InvalidDates".
+    // Single place that builds the service, so construction changes stay local.
+    // P12c Step 3: books through an in-memory saga (hold, charge, confirm) with the four guests' card accounts.
+    // book() returns the saga's answer: "Booked R101", "Unavailable", "InvalidDates".
     public record Fixture(BookingService service, BookingSaga saga, InMemoryReservationStore store,
                           FakeNotificationSender sender, InMemoryCardCompany card) {
         public String book(Guest guest, Room room, DateRange stay) {

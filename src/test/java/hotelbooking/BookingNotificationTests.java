@@ -29,8 +29,8 @@ public class BookingNotificationTests {
         assertEquals(List.of("R101", "R102"), fixture.sender().sent());
     }
 
-    // P12c Step 2 turns P10's rule round: the confirmation is a row in the booking's own transaction,
-    // so one that cannot be written fails the booking, and the unit of work rolls the booking back.
+    // P12c Step 2: unlike P10, the confirmation is written in the booking's transaction,
+    // so a failed write fails the booking and rolls it back.
     @Test
     public void a_confirmation_that_cannot_be_written_fails_the_booking() {
         Fixture fixture = newService(true);

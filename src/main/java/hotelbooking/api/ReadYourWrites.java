@@ -16,23 +16,19 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.util.WebUtils;
 
-// P12: read your own writes. After a guest books or cancels, her reads go to the primary for a few
-// seconds, because the replica may not have her change yet. Everyone else keeps reading the replica.
-//
-// The note lives in a cookie on the guest's side, not in this process: it comes back with her next
-// request to whichever instance answers it, and it ends with her session - open the site on another
-// device and she is a new reader, like everybody else.
+// P12: read-your-writes. After a booking or cancel, the client's reads go to the primary for the window, since
+// the replica may lag; other clients read the replica. The marker is a client cookie, so it reaches any
+// instance and ends with the session (another device is a new reader).
 public class ReadYourWrites {
-    // P12: the two databases a read can go to. The primary takes every write and always has the
-    // latest answer; the replica copies the primary a moment later and takes the reads that may be
-    // a moment old.
+    // P12: read targets. The primary takes every write and is always current; the replica lags slightly
+    // and serves reads that tolerate that.
     public enum ReadFrom { REPLICA, PRIMARY }
 
-    // What a read answered, and which database actually answered it: the wiring may send a read to
-    // the primary when the replica cannot be reached.
+    // A read's result and the database that actually answered it; the wiring may fall back to the primary
+    // when the replica is unreachable.
     public record ReadAnswer(ResponseEntity<?> result, ReadFrom from) {}
 
-    // Runs one read on the database it was asked for. Main decides what the two databases are.
+    // Runs one read on the requested database; Main wires the two databases.
     @FunctionalInterface
     public interface ReadWork {
         ReadAnswer run(ReadFrom wanted, Function<BookingService, ResponseEntity<?>> work);
@@ -52,27 +48,26 @@ public class ReadYourWrites {
         return window;
     }
 
-    // The clock, in milliseconds since 1970.
+    // Current time in epoch milliseconds.
     public long nowMs() {
         return clock.millis();
     }
 
-    // True when the moment given is younger than the window: a replica may not have that write yet.
+    // True when the given time is within the window, so a replica may not have that write yet.
     public boolean withinWindow(Long writtenAtMs) {
         if (writtenAtMs == null) return false;
         return Duration.between(Instant.ofEpochMilli(writtenAtMs), clock.instant()).compareTo(window) < 0;
     }
 
-    // Called after a booking or a cancel has been saved on the primary.
+    // Called after a booking or cancel is committed on the primary.
     public void remember(HttpServletResponse response) {
         ResponseCookie note = ResponseCookie.from(COOKIE_NAME, String.valueOf(clock.millis()))
             .maxAge(window).path("/").sameSite("Lax").httpOnly(true).build();
         response.addHeader(HttpHeaders.SET_COOKIE, note.toString());
     }
 
-    // The primary while her note is younger than the window, the replica otherwise. A note this
-    // server cannot read is no note: the worst a forged cookie can do is send its own reads to the
-    // primary.
+    // Primary while the note is younger than the window, replica otherwise. An unreadable note is ignored;
+    // a forged cookie can at worst send its own reads to the primary.
     public ReadFrom choose(HttpServletRequest request) {
         Cookie note = WebUtils.getCookie(request, COOKIE_NAME);
         Long wroteAtMs = note == null ? null : parseMillis(note.getValue());
@@ -81,8 +76,7 @@ public class ReadYourWrites {
         return age.compareTo(window) < 0 ? ReadFrom.PRIMARY : ReadFrom.REPLICA;
     }
 
-    // A whole number of milliseconds written only in digits, otherwise null. Long.parseLong alone
-    // would also take a sign; a number too large for a long is no time this server wrote.
+    // Digits-only milliseconds, otherwise null: rejects the sign Long.parseLong accepts, and long overflow.
     private static Long parseMillis(String text) {
         if (!text.matches("[0-9]+")) return null;
         try {

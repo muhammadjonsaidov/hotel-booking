@@ -7,8 +7,8 @@ import java.util.Set;
 import java.util.TreeMap;
 
 public class Reservation {
-    // The statuses that hold a room. Pending is the semantic lock: the database does not know what it
-    // means, so every query that asks "is this room free?" has to count it.
+    // Statuses that hold a room. Pending is a semantic lock the database does not understand, so every
+    // availability query must count it.
     public static final Set<ReservationStatus> HOLDS_THE_ROOM = Set.of(ReservationStatus.PENDING, ReservationStatus.CONFIRMED);
 
     private final String id;
@@ -16,11 +16,11 @@ public class Reservation {
     private final Room room;
     private final DateRange stay;
     private ReservationStatus status;
-    // P12c Step 5: what the guest asked for (null: nothing), and one counter per machine that changed it.
+    // P12c Step 5: the guest's special request (null: none) and its version, one counter per machine.
     private String specialRequest;
     private Map<String, Integer> version = Map.of();
 
-    // P12c: a reservation is born Pending - the saga holds the room before it takes the deposit.
+    // P12c: a reservation starts Pending - the saga holds the room before charging the deposit.
     public Reservation(String id, Guest guest, Room room, DateRange stay) {
         this(id, guest, room, stay, ReservationStatus.PENDING);
     }
@@ -37,7 +37,7 @@ public class Reservation {
         return id;
     }
 
-    // P07: the PostgreSQL store needs the guest, room and stay to write the reservation's row.
+    // P07: guest, room and stay are exposed so the PostgreSQL store can write the row.
     public Guest guest() {
         return guest;
     }
@@ -58,12 +58,12 @@ public class Reservation {
         return specialRequest;
     }
 
-    // Sorted by machine name, so a version always reads the same way: {"A":1,"B":1}.
+    // Sorted by machine name, so a version always serialises the same way: {"A":1,"B":1}.
     public Map<String, Integer> version() {
         return version;
     }
 
-    // P12c Step 5: the store sets the two together, when it reads them and when it writes them.
+    // P12c Step 5: the store always sets text and version together, on read and on write.
     public void setSpecialRequest(String text, Map<String, Integer> version) {
         this.specialRequest = text;
         this.version = Collections.unmodifiableMap(new TreeMap<>(version));
@@ -74,21 +74,21 @@ public class Reservation {
         return HOLDS_THE_ROOM.contains(status) && this.room.equals(room) && this.stay.overlaps(stay);
     }
 
-    // P12c: the saga's last step. Only a held reservation can be confirmed.
+    // P12c: the saga's last step; only a Pending reservation can be confirmed.
     public boolean confirm() {
         if (status != ReservationStatus.PENDING) return false;
         status = ReservationStatus.CONFIRMED;
         return true;
     }
 
-    // P12c: the saga decided "not booked", so the held room is let go.
+    // P12c: saga compensation; a Pending reservation releases its room.
     public boolean release() {
         if (status != ReservationStatus.PENDING) return false;
         status = ReservationStatus.CANCELLED;
         return true;
     }
 
-    // The guest's own cancel: only a Confirmed reservation.
+    // Guest cancellation: only a Confirmed reservation.
     public boolean cancel() {
         if (status != ReservationStatus.CONFIRMED) return false;
         status = ReservationStatus.CANCELLED;

@@ -3,19 +3,18 @@ package hotelbooking.api;
 import java.time.Duration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-// The cache for the free-room search (P08): cache-aside in Redis, with a TTL and a version.
-// PostgreSQL is the source of truth. Redis keeps copies of search answers for 30 seconds.
-// Booking and cancelling never read the cache.
+// P08: cache-aside for the free-room search in Redis, with a 30 s TTL and a version in the key.
+// PostgreSQL is the source of truth; booking and cancelling never read the cache.
 public class AvailabilityCache {
     public static final int TTL_SECONDS = 30;
     public static final String VERSION_KEY = "availability:version";
-    // P12 fix: when the last booking or cancel was saved, in milliseconds. A search answered by a
-    // replica soon after that may not include it, and must not be kept for 30 seconds.
+    // P12 fix: time (ms) of the last booking or cancel. A replica answer shortly after it may miss that write
+    // and must not be cached for 30 s.
     public static final String WRITTEN_AT_KEY = "availability:written-at";
 
-    // The three Redis commands the cache uses: GET, SET with a time to live, and INCR.
+    // The Redis commands the cache uses: GET, SET with a TTL, and INCR.
     public interface KeyValueStore {
-        // Returns null when Redis has no value for the key.
+        // null when Redis has no value for the key.
         String get(String key);
 
         void set(String key, String value, int ttlSeconds);
@@ -23,7 +22,7 @@ public class AvailabilityCache {
         void increment(String key);
     }
 
-    // The three commands, sent to Redis.
+    // KeyValueStore backed by Redis.
     public static class RedisKeyValueStore implements KeyValueStore {
         private final StringRedisTemplate redis;
 
@@ -47,7 +46,7 @@ public class AvailabilityCache {
         }
     }
 
-    // The cache keeps copies of search answers: the free room numbers for one stay, such as "R7,R8".
+    // Cached value: the free room numbers for one stay, e.g. "R7,R8".
     private final KeyValueStore store;
 
     public AvailabilityCache(KeyValueStore store) {
@@ -68,20 +67,20 @@ public class AvailabilityCache {
         store.set(key, roomNumbers, TTL_SECONDS);
     }
 
-    // P12 fix: note the moment of a booking or cancel, for as long as a replica may still be behind
-    // it. Called before invalidate(), so any search that sees the new version also sees the note.
+    // P12 fix: record a booking or cancel time for as long as a replica may lag behind it.
+    // Called before invalidate(), so any search that sees the new version also sees the note.
     public void recordWrite(long nowMs, int seconds) {
         store.set(WRITTEN_AT_KEY, String.valueOf(nowMs), seconds);
     }
 
-    // When the last booking or cancel was saved, or null when there was none recently.
+    // Time of the last booking or cancel, or null if there was none recently.
     public Long lastWriteMs() {
         String value = store.get(WRITTEN_AT_KEY);
         if (value == null || !value.matches("[0-9]{1,18}")) return null;
         return Long.parseLong(value);
     }
 
-    // A booking or a cancellation changed what is free: every cached search is now out of date.
+    // A booking or cancel changed availability: bumping the version invalidates every cached search.
     public void invalidate() {
         store.increment(VERSION_KEY);
     }

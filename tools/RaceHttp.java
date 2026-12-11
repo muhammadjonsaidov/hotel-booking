@@ -1,22 +1,7 @@
-// Sends two POST /reservations for the same room and the same nights at the same moment, and prints
-// what each one got back and how many confirmed reservations the room ended up with.
-//
-//   java tools/RaceHttp.java                          both requests to http://localhost:5080
-//   java tools/RaceHttp.java http://localhost:5081    Omar's request to the second instance
-//
-// Start the app with HOTEL_SLOW_STEP=1 first. Without it the gap between the check and the save is
-// too small to land in reliably, and the race shows up only now and then.
-//
-// Maya's request goes first and Omar's 500 ms later, so the two reach the gap together and leave it
-// in a known order. That is what makes the output the same on every run; it is not what makes the
-// bug possible. The bug is possible because checking and saving are two separate statements.
-//
-// A warm-up request is sent before the two bookings. The very first request to a freshly started
-// app pays for connection pools, servlet initialisation and JIT, which can cost more than the
-// head start Maya is given - and then Omar wins instead and the output comes out the other way
-// round. The warm-up cannot reach the booking path itself, though - GET /stats never inserts - so
-// Maya's request is still the first to compile the insert, which measured as much as 140 ms more
-// than Omar's. Half a second of head start covers that and leaves both requests inside the gap.
+// Sends two concurrent POST /reservations for the same room and nights; prints both answers and the confirmed count.
+// Usage: java tools/RaceHttp.java [second-instance-url]; start the app with HOTEL_SLOW_STEP=1 to widen the gap.
+// The second request starts 500 ms later so both land in the check-to-save gap in a fixed order; the head start
+// also covers the first request warming up the insert path, which the GET /stats warm-up cannot reach.
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -34,7 +19,7 @@ public class RaceHttp {
         String omarBase = args.length > 0 ? args[0] : mayaBase;
         HttpClient client = HttpClient.newHttpClient();
 
-        // The warm-up: see the note at the top. Spring Boot's first request is the slowest of all.
+        // Warm-up: absorbs first-request start-up cost so it does not reorder the race.
         client.send(HttpRequest.newBuilder(URI.create(mayaBase + "/stats")).build(),
                 HttpResponse.BodyHandlers.ofString());
 
@@ -42,9 +27,9 @@ public class RaceHttp {
         if (!omarBase.equals(mayaBase)) System.out.println("Maya -> " + mayaBase + "   Omar -> " + omarBase);
         System.out.println();
 
-        // Both requests are started before either is awaited: that is what "at the same moment" means.
+        // Start both before awaiting either, so they run concurrently.
         CompletableFuture<String> maya = book(client, mayaBase, MAYA);
-        Thread.sleep(500); // Omar clicks a moment after Maya
+        Thread.sleep(500); // head start for the first request (see header)
         CompletableFuture<String> omar = book(client, omarBase, OMAR);
 
         String mayaAnswer = maya.join();

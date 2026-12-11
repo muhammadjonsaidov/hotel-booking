@@ -2,7 +2,7 @@ package hotelbooking.payments;
 
 public enum RefundStatus {
     REFUNDED,
-    // The card company said no - the card is closed - and asking again will not change that.
+    // Refused because the card is closed; retrying will not change the answer.
     REFUSED,
     UNAVAILABLE
 }

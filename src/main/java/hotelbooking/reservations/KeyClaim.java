@@ -1,6 +1,6 @@
 package hotelbooking.reservations;
 
-// P11: what the server found when it tried to claim an idempotency key.
-//   claimed = true     nobody had used this key: this is a new request, so do the work
-//   claimed = false    the key is already there, with the hash and the answer stored under it
+// P11: result of claiming an idempotency key.
+//   claimed = true     new key: do the work
+//   claimed = false    key already exists, with the stored request hash and reservation id
 public record KeyClaim(boolean claimed, String storedHash, String storedReservationId) {}

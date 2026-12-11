@@ -4,10 +4,8 @@ import hotelbooking.notifications.Confirmation;
 import hotelbooking.notifications.NotificationSender;
 import java.util.concurrent.atomic.AtomicInteger;
 
-// Simulated: counts the emails it would send and needs no network.
-//
-// sendSeconds makes it as slow as a real mail server. P10 Step 1 turns it up to one second, which
-// is how a booking that does well under a millisecond of work becomes a one-second request.
+// Simulated email sender: counts sends, no network.
+// P10 Step 1: sendSeconds simulates mail-server latency, which the booking request otherwise waits on.
 public class EmailNotificationSender implements NotificationSender {
     private final double sendSeconds;
     private final AtomicInteger sent = new AtomicInteger();

@@ -6,15 +6,10 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
-// P12c Step 5: one counter per machine, stored beside a booking - a version vector.
-//
-// The hotel app is machine A. The front desk's tablet keeps its own copy of a booking when the Wi-Fi drops,
-// accepts changes there and counts them as machine B. When it reconnects, its edit arrives with the version
-// it was based on, and comparing the two versions counter by counter tells "you are behind" from "you two
-// changed it without seeing each other".
+// P12c Step 5: version vectors - one change counter per machine (the app is A, an offline
+// front-desk tablet B). Comparing counters tells a stale edit from a genuine clash.
 public final class Versions {
-    // This app's own name in a version. Two instances on one database are still one machine: they share one
-    // copy of every booking, so they share one counter.
+    // This app's machine name. Instances sharing one database share one copy of each booking, hence one counter.
     public static final String MACHINE = "A";
 
     public enum Comparison {
@@ -39,7 +34,7 @@ public final class Versions {
         return Comparison.CLASH;
     }
 
-    // The version after this machine accepts an edit: every change either side has seen, plus one.
+    // Version after this machine accepts an edit: per-machine maximum of both sides, then its own counter + 1.
     public static Map<String, Integer> advance(Map<String, Integer> basedOn, Map<String, Integer> stored) {
         Map<String, Integer> merged = new TreeMap<>();
         for (String machine : machines(basedOn, stored)) {

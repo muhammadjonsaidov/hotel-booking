@@ -19,8 +19,8 @@ class ReservationRow {
     LocalDate checkIn;
     LocalDate checkOut;
     String status;
-    // P12c Step 5: read with the row, never written through it. Only the special-request edit writes them, in
-    // plain SQL on the row it locked - a row loaded for another reason must not write back an old copy.
+    // P12c Step 5: read-only here. Only the special-request edit writes these, in plain SQL on the row it locked,
+    // so a row loaded for another reason cannot write back a stale copy.
     @Column(insertable = false, updatable = false)
     String specialRequest;
     @Column(insertable = false, updatable = false)

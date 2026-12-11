@@ -4,14 +4,12 @@ import hotelbooking.notifications.Confirmation;
 import java.time.LocalDate;
 import tools.jackson.databind.json.JsonMapper;
 
-// P12c Step 2: one note from the outbox - "somebody must be told about R101" - as the relay
-// publishes it and the email service is handed it. id is the outbox row's id, the same in every copy
-// of the note, so it is what decides whether a note was handled before.
+// P12c Step 2: an outbox note as published by the relay and delivered to the email service.
+// id is the outbox row id, identical in every copy, and is the deduplication key.
 public record Note(long id, String event, String reservationId, String payload) {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    // What the email needs, kept in the outbox row as JSON so the note can be sent without reading the
-    // reservations table - the email service may run long after, or far from, the booking.
+    // Email fields stored as JSON in the outbox row, so sending never reads the reservations table.
     public record Payload(String reservationId, String guestEmail, String room, String checkIn, String checkOut) {
         public String toJson() {
             return JSON.writeValueAsString(this);

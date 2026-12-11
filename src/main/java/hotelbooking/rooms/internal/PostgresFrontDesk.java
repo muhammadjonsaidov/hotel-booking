@@ -13,8 +13,8 @@ public class PostgresFrontDesk implements FrontDesk {
         this.db = db;
     }
 
-    // A query, not the RoomRow entity: an entity read once is kept for the rest of the transaction, and
-    // the front desk must be asked afresh every time. A room that is not in the table is not in service.
+    // Native query, not the RoomRow entity, which the persistence context would cache for the transaction.
+    // A room missing from the table is not in service.
     @Override
     public boolean inService(Room room) {
         List<?> answer = db.createNativeQuery("SELECT in_service FROM rooms WHERE number = ?1")

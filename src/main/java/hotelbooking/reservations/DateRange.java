@@ -9,7 +9,7 @@ public record DateRange(LocalDate checkIn, LocalDate checkOut) {
         return checkOut.isAfter(checkIn);
     }
 
-    // P12b: how many nights the stay is, for the deposit. 12-14 November is two.
+    // P12b: number of nights, for the deposit (12-14 November is two).
     public long nights() {
         return ChronoUnit.DAYS.between(checkIn, checkOut);
     }

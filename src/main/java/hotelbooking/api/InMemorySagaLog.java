@@ -8,8 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-// P12c: saga_runs in a map, for the demo, the race and the tests. move checks and writes under one lock -
-// this map's version of "UPDATE ... WHERE state = ?".
+// P12c: in-memory saga_runs for the demo, the race and tests. move checks and writes under one lock,
+// the equivalent of "UPDATE ... WHERE state = ?".
 public class InMemorySagaLog implements SagaLog {
     private final Map<String, SagaRun> runs = new ConcurrentHashMap<>();
 

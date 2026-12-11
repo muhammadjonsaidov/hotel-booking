@@ -10,19 +10,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongConsumer;
 import javax.sql.DataSource;
 
-// P12c Step 2: the relay. It publishes the outbox's notes to the broker - first publish, then mark
-// sent - every 200 ms, on its own connection, for as long as the app runs.
-//
-// A relay that stopped at its first error would be the lost email again, so an error is printed and
-// the next pass simply tries again.
+// P12c Step 2: relay that publishes outbox notes to the broker (publish, then mark sent) every 200 ms on
+// its own connection. Errors are logged and the next pass retries; the relay never stops on a failure.
 public class OutboxRelay {
-    // SQLSTATE classes that mean the database could not be reached: 08 connection exception, 57
-    // operator intervention (shutting down, starting up). The same rule as the payments database's.
+    // SQLSTATE classes for an unreachable database: 08 connection exception, 57 operator intervention
+    // (shutting down, starting up). Same rule as the payments database.
     private static final String[] UNREACHABLE_CLASSES = {"08", "57"};
 
-    // One pass of the relay over the outbox table, inside one transaction.
+    // The outbox table as seen by one relay pass, within one transaction.
     public interface Outbox {
-        // The oldest note not sent yet, locked for this pass; null when there is none.
+        // Oldest unsent note, locked for this pass; null if none.
         Note lockNextUnsent() throws SQLException;
 
         void markSent(long noteId) throws SQLException;
@@ -39,29 +36,25 @@ public class OutboxRelay {
     private final LongConsumer beforeMark;
     private final CountDownLatch stopping = new CountDownLatch(1);
 
-    // database is the relay's own pool of one hotel connection; beforeMark is where Step 2's crash
-    // switch stops the app.
+    // database: the relay's own single-connection hotel pool; beforeMark: hook for P12c Step 2's crash switch.
     public OutboxRelay(DataSource database, Publisher broker, LongConsumer beforeMark) {
         this.database = database;
         this.broker = broker;
         this.beforeMark = beforeMark;
     }
 
-    // Publishes the oldest unsent note, then marks it sent. False when there was none.
-    //
-    // The order is the whole point. Marking first and crashing would lose the note for ever;
-    // publishing first and crashing only sends it twice - and the email service skips a note it has
-    // already handled.
+    // Publishes the oldest unsent note, then marks it sent; false if none. Publish-before-mark gives
+    // at-least-once: a crash in between only republishes (the email service dedups); the reverse loses it.
     public static boolean relayOne(Outbox outbox, Publisher broker, LongConsumer beforeMark) throws SQLException {
         Note note = outbox.lockNextUnsent();
         if (note == null) return false;
-        broker.publish(note);           // 1. tell the broker
+        broker.publish(note);           // 1. publish
         beforeMark.accept(note.id());
-        outbox.markSent(note.id());     // 2. only then write down that it was told
+        outbox.markSent(note.id());     // 2. only then mark sent
         return true;
     }
 
-    // The relay's view of the outbox table for one pass: one transaction, one note.
+    // JDBC Outbox for one pass: one transaction, one note.
     public static class PostgresOutbox implements Outbox {
         private final Connection connection;
 
@@ -69,8 +62,8 @@ public class OutboxRelay {
             this.connection = connection;
         }
 
-        // FOR UPDATE SKIP LOCKED: the row stays locked until this pass commits, and a second relay (a
-        // second app instance) skips it instead of publishing it at the same moment.
+        // FOR UPDATE SKIP LOCKED: the row stays locked until this pass commits; a relay in another app
+        // instance skips it instead of publishing it concurrently.
         @Override
         public Note lockNextUnsent() throws SQLException {
             try (PreparedStatement select = connection.prepareStatement("""
@@ -102,8 +95,8 @@ public class OutboxRelay {
         stopping.countDown();
     }
 
-    // One pass: one transaction, one note. Closing a connection that was not committed - because the
-    // broker or the database failed halfway - rolls the pass back, row lock and all.
+    // One pass: one transaction, one note. A failure before commit closes the connection uncommitted,
+    // rolling back the pass and releasing the row lock.
     public boolean passOnce() throws SQLException {
         try (Connection connection = database.getConnection()) {
             connection.setAutoCommit(false);
@@ -120,8 +113,7 @@ public class OutboxRelay {
             try {
                 published = passOnce();
             } catch (Exception error) {
-                // The loop's boundary: every failure ends here. Said once, not every second: the relay
-                // keeps trying quietly until it works again.
+                // Loop boundary for every failure: log once, then retry quietly every second until it recovers.
                 if (!failing) System.out.println("Relay: " + describe(error) + " - trying again every second.");
                 failing = true;
                 reconnectQuietly(broker);
@@ -132,12 +124,12 @@ public class OutboxRelay {
                 System.out.println("Relay: publishing again.");
                 failing = false;
             }
-            // Nothing to send: look again in 200 ms. After a note, look again at once.
+            // Idle: poll again in 200 ms; after a note, poll immediately.
             if (!published && pause(200)) return;
         }
     }
 
-    // Waits, or less if the relay is told to stop. True when it should stop.
+    // Waits up to the given time, returning early on stop; true when the relay should stop.
     private boolean pause(long milliseconds) {
         try {
             return stopping.await(milliseconds, TimeUnit.MILLISECONDS);
@@ -147,8 +139,7 @@ public class OutboxRelay {
         }
     }
 
-    // What went wrong, in the words the relay and the email service print: which of the two stores did
-    // not answer, or the error itself when it was something else.
+    // Log text for the relay and email service: which store did not answer, otherwise the error itself.
     static String describe(Throwable error) {
         if (RedisStreamBroker.didNotAnswer(error)) return "the broker did not answer";
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
@@ -162,13 +153,13 @@ public class OutboxRelay {
         return error.toString();
     }
 
-    // After a failure the broker connection is dropped, so the next pass opens a new one. Dropping it
-    // can fail too while the broker is down; that is the next pass's business.
+    // Drops the broker connection after a failure so the next pass reconnects; if dropping fails while
+    // the broker is down, the next pass deals with it.
     static void reconnectQuietly(Publisher broker) {
         try {
             broker.reconnect();
         } catch (RuntimeException ignored) {
-            // nothing to do: the next pass tries again
+            // ignored: the next pass retries
         }
     }
 }

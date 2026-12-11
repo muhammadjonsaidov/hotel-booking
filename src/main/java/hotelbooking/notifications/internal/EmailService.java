@@ -10,13 +10,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
-// P12c Step 2: the email service. It reads notes from the broker and records the id of every note it
-// emails, so a note handed over twice is emailed once - unless the service stops between sending that
-// email and recording it. It reads every 200 ms, on its own connections, for as long as the app runs.
+// P12c Step 2: email service. Reads notes from the broker every 200 ms on its own connections and records
+// each emailed note id, so a redelivered note is emailed once (unless it stops between send and record).
 public class EmailService {
-    // The email service's own record of the notes it has acted on - its inbox.
+    // The email service's own record of handled notes (its inbox).
     public interface EmailLog {
-        // True the first time this note id is recorded, false every time after.
+        // True the first time a note id is recorded, false afterwards.
         boolean record(long noteId, String reservationId) throws SQLException;
     }
 
@@ -25,17 +24,15 @@ public class EmailService {
     private final NotificationSender sender;
     private final CountDownLatch stopping = new CountDownLatch(1);
 
-    // database is the email service's own pool of one hotel connection; sender is P10's email sender.
+    // database: the email service's own single-connection hotel pool; sender: the P10 email sender.
     public EmailService(DataSource database, RedisStreamBroker broker, NotificationSender sender) {
         this.database = database;
         this.broker = broker;
         this.sender = sender;
     }
 
-    // Sends the note's email unless this note was handled before. True if an email went out.
-    //
-    // The note id decides, not the broker's entry id: a note the relay published twice arrives as two
-    // entries with one note id, and must still be one email.
+    // Sends the note's email unless already handled; true if an email went out. Dedup is by note id, not
+    // broker entry id: a note published twice arrives as two entries with one note id.
     public static boolean handle(Delivery delivery, EmailLog emails, NotificationSender sender) throws SQLException {
         Note note = delivery.note();
         if (!emails.record(note.id(), note.reservationId())) {
@@ -47,7 +44,7 @@ public class EmailService {
         return true;
     }
 
-    // The emails table, on one transaction of the email service's own connection.
+    // The emails table, within one transaction on the email service's own connection.
     public static class PostgresEmailLog implements EmailLog {
         private final Connection connection;
 
@@ -55,7 +52,7 @@ public class EmailService {
             this.connection = connection;
         }
 
-        // The primary key answers: a row comes back only if this note id was not there yet.
+        // The primary key decides: a row is returned only if the note id is new.
         @Override
         public boolean record(long noteId, String reservationId) throws SQLException {
             try (PreparedStatement insert = connection.prepareStatement(
@@ -87,9 +84,8 @@ public class EmailService {
                 handle(delivery, new PostgresEmailLog(connection), sender);
                 connection.commit();
             }
-            // Acknowledged only after the commit. Killed before this line, the note stays pending with
-            // the broker and is handed back after the restart - and the emails table, not the broker,
-            // decides whether that means a second email.
+            // Acknowledge only after commit: if killed before this, the broker redelivers the pending note
+            // after restart and the emails table decides whether a second email is sent.
             broker.acknowledge(delivery);
             handled++;
         }
@@ -108,7 +104,7 @@ public class EmailService {
                 }
                 handled = passOnce();
             } catch (Exception error) {
-                // The loop's boundary, as in the relay: said once, then tried again every second.
+                // Loop boundary, as in the relay: log once, then retry every second.
                 if (!failing) System.out.println("Email service: " + OutboxRelay.describe(error) + " - trying again every second.");
                 failing = true;
                 ready = false;
@@ -124,7 +120,7 @@ public class EmailService {
         }
     }
 
-    // Waits, or less if the email service is told to stop. True when it should stop.
+    // Waits up to the given time, returning early on stop; true when the service should stop.
     private boolean pause(long milliseconds) {
         try {
             return stopping.await(milliseconds, TimeUnit.MILLISECONDS);

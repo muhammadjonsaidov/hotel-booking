@@ -1,7 +1,7 @@
 package hotelbooking.notifications;
 
-// A sender that also reports what it has promised, refused, finished and still owes (P10).
-// The queued sender is one; BookingService still sees only the NotificationSender promise.
+// P10: a NotificationSender that also reports accepted, rejected, completed and queued counts.
+// BookingService still depends only on NotificationSender.
 public interface CountingNotificationSender extends NotificationSender {
     NotificationCounts counts();
 }

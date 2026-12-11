@@ -3,9 +3,8 @@ package hotelbooking.reservations;
 public enum ReservationStatus {
     CONFIRMED("Confirmed"),
     CANCELLED("Cancelled"),
-    // P12c: held while the saga is still taking the deposit and asking the front desk. Not booked yet, but
-    // the room is held: nobody else can book those nights until it is Confirmed or Cancelled. Added at the
-    // end, so the statuses that were already there keep their places.
+    // P12c: saga in progress (deposit, front-desk check); holds the room until Confirmed or Cancelled.
+    // Declared last so the existing constants keep their ordinals.
     PENDING("Pending");
 
     private final String text;
@@ -19,7 +18,7 @@ public enum ReservationStatus {
         return text;
     }
 
-    // The status a reservations row holds. Anything else is not a status this app writes.
+    // Parses a reservations row's status; any other text is not one this app writes.
     public static ReservationStatus fromText(String text) {
         for (ReservationStatus status : values()) {
             if (status.text.equals(text)) return status;

@@ -1,8 +1,7 @@
 package hotelbooking.reservations;
 
-// What one step of a booking answered: Held (with the reservation id), Unavailable or InvalidDates.
-// P12c: no notificationFailed - the confirmation is a row in the same commit as the booking, so it
-// cannot fail on its own.
+// Outcome of one booking step: Held (with the reservation id), Unavailable or InvalidDates.
+// P12c: no notificationFailed - the confirmation is written in the booking's commit, so it cannot fail alone.
 public record BookingResult(String outcome, String reservationId) {
     public BookingResult(String outcome) {
         this(outcome, null);

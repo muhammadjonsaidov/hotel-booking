@@ -13,31 +13,29 @@ import hotelbooking.payments.CardCompany;
 import hotelbooking.payments.ChargeStatus;
 import hotelbooking.payments.RefundStatus;
 
-// P12c: the card company in a map, for the demo, the race and the tests. Same answers as
-// PostgresCardCompany: one decision per request id, a refund of nothing voids the charge id.
+// P12c: in-memory card company for the demo, the race and the tests. Same answers as PostgresCardCompany:
+// one decision per request id; refunding a charge never received voids its id.
 public class InMemoryCardCompany implements CardCompany {
-    // The guests' accounts, as db/payments.sql creates them.
+    // Guest accounts, matching db/payments.sql.
     public static final Map<String, BigDecimal> STARTING_BALANCES = Map.of(
         "maya@example.com", BigDecimal.valueOf(500),
         "omar@example.com", BigDecimal.valueOf(500),
         "nora@example.com", BigDecimal.valueOf(500),
         "ali@example.com", BigDecimal.valueOf(100));
 
-    // One row of the card company's charges table: what it decided for one request id. kind is the
-    // table's own word - charge, declined, refund or void.
+    // One charges-table row: the decision for a request id; kind is charge, declined, refund or void.
     public record Decision(String kind, BigDecimal amount) {}
 
     private final Map<String, BigDecimal> balances;
     private final Set<String> closed = new HashSet<>();
-    private final Map<String, Decision> charges = new LinkedHashMap<>(); // request id -> what was decided
-    private final List<String> calls = new ArrayList<>();                // every call, in order: what a test reads
+    private final Map<String, Decision> charges = new LinkedHashMap<>(); // request id -> decision
+    private final List<String> calls = new ArrayList<>();                // every call, in order, for tests
 
     public InMemoryCardCompany(Map<String, BigDecimal> balances) {
         this.balances = new HashMap<>(balances);
     }
 
-    // synchronized: Spring Boot answers several requests at once, and these maps are the whole card
-    // company here. Deciding and recording happen under one lock.
+    // synchronized: concurrent requests share these maps; deciding and recording happen under one lock.
     @Override
     public synchronized ChargeStatus charge(String requestId, String reservationId, String guestEmail, BigDecimal amount) {
         calls.add("charge " + requestId);
@@ -75,22 +73,22 @@ public class InMemoryCardCompany implements CardCompany {
         return RefundStatus.REFUNDED;
     }
 
-    // P12c Step 4: the guest closes the card. From now on it takes nothing and gives nothing back.
+    // P12c Step 4: closes the guest's card; afterwards it is neither charged nor refunded.
     public synchronized void close(String guestEmail) {
         closed.add(guestEmail);
     }
 
-    // What each guest has now.
+    // Current balance per guest.
     public synchronized Map<String, BigDecimal> balances() {
         return Map.copyOf(balances);
     }
 
-    // What was decided, by request id.
+    // Decisions by request id.
     public synchronized Map<String, Decision> charges() {
         return Map.copyOf(charges);
     }
 
-    // Every call, in the order it arrived.
+    // Every call, in arrival order.
     public synchronized List<String> calls() {
         return List.copyOf(calls);
     }

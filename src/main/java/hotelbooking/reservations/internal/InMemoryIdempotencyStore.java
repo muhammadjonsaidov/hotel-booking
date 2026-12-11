@@ -6,14 +6,12 @@ import hotelbooking.reservations.KeyClaim;
 import java.util.HashMap;
 import java.util.Map;
 
-// Keeps idempotency keys in a map, the way InMemoryReservationStore keeps reservations in a list.
-// The tests use it; the real app uses PostgresIdempotencyStore.
+// Map-backed idempotency keys for tests; the app uses PostgresIdempotencyStore.
 public class InMemoryIdempotencyStore implements IdempotencyStore {
     private record Entry(String requestHash, String reservationId) {}
 
     private final Map<String, Entry> keys = new HashMap<>();
-    // The map is the whole table here, so checking and adding inside one synchronized block is this
-    // store's version of the primary key: two simultaneous claims cannot both succeed.
+    // Check-and-put under one lock stands in for the primary key: two concurrent claims cannot both succeed.
     private final Object gate = new Object();
 
     @Override
@@ -33,8 +31,7 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
         }
     }
 
-    // The booking was refused, so the key must not stay: a later attempt has to be free to try
-    // again. In PostgreSQL the rolled-back transaction does this; here it is explicit.
+    // Refused booking: drop the key so a later attempt can retry (in PostgreSQL a rollback also does this).
     @Override
     public void release(String key) {
         synchronized (gate) {

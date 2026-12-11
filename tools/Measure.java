@@ -1,7 +1,5 @@
-// Sends 1,000 searches to the running app, one after another, and prints how long they took
-// and what they cost: the difference of GET /stats before and after.
-// java tools/Measure.java                         -> 12-14 Nov
-// java tools/Measure.java 2026-12-31 2027-01-02   -> other dates
+// Sends 1,000 sequential searches; prints latency (average, p95, total) and cost (GET /stats before/after delta).
+// Usage: java tools/Measure.java [checkIn checkOut]   (default 2026-11-12 2026-11-14)
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,7 +12,7 @@ import java.util.regex.Pattern;
 public class Measure {
     static final int SEARCHES = 1000;
     static final String[] NAMES = {"searches", "databaseQueries", "cacheHits", "cacheMisses"};
-    // One client for every request: it keeps its connection to the app open.
+    // Shared client keeps one connection to the app open across requests.
     static final HttpClient CLIENT = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
     static String get(String path) throws Exception {
@@ -27,7 +25,7 @@ public class Measure {
         return response.body();
     }
 
-    // The four numbers of GET /stats, such as "searches":12, found with a small pattern instead of a JSON library.
+    // Extracts the four GET /stats counters (e.g. "searches":12) with a regex instead of a JSON library.
     static long[] counts(String json) {
         long[] values = new long[NAMES.length];
         for (int i = 0; i < NAMES.length; i++) {
@@ -62,7 +60,7 @@ public class Measure {
         for (int i = 0; i < NAMES.length; i++) {
             difference.append(i == 0 ? "" : ",").append('"').append(NAMES[i]).append("\":").append(after[i] - before[i]);
         }
-        // Locale.ROOT: always 2.0, never 2,0, whatever language the laptop is set to.
+        // Locale.ROOT: always 2.0, never 2,0, regardless of system locale.
         System.out.println(SEARCHES + " searches for " + checkIn + " to " + checkOut);
         System.out.println(String.format(Locale.ROOT, "Average: %.1f ms", Arrays.stream(times).sum() / SEARCHES));
         System.out.println(String.format(Locale.ROOT, "p95: %.1f ms", p95));
