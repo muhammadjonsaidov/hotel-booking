@@ -32,6 +32,7 @@ import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.OverlapRejectedException;
 import hotelbooking.reservations.Reservation;
+import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
@@ -82,8 +83,9 @@ class ApiTests {
     static MockMvc newApp(InMemoryReservationStore store) {
         Stats stats = new Stats();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), new EmailNotificationSender());
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); // one store for the whole test, as one table serves a whole run
         // A list in memory has nothing to save at the end of a request.
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
+        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service, keys), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
     }
 
     @Test

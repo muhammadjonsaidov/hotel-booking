@@ -7,12 +7,16 @@ import hotelbooking.reservations.ReservationStatus;
 import hotelbooking.reservations.OverlapRejectedException;
 import hotelbooking.reservations.ReservationStore;
 import hotelbooking.rooms.Room;
-import jakarta.persistence.PersistenceException;
 import jakarta.persistence.EntityManager;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+
+import org.hibernate.Session;
 
 // Keeps reservations in PostgreSQL. Main creates one per request (a unit of work): it remembers
 // the reservations it hands out, and saveChanges writes their changes.
@@ -44,8 +48,8 @@ public class PostgresReservationStore implements ReservationStore {
     // Set when the constraint refused a save. Main.java reads it and rolls the request back.
     private boolean refused;
 
-    // True when this request's transaction has been aborted by the booking rule, and so must be
-    // rolled back instead of committed.
+    // True when the booking rule refused this request's INSERT, so its transaction must be rolled
+    // back instead of committed.
     public boolean wasRefused() {
         return refused;
     }
@@ -59,47 +63,53 @@ public class PostgresReservationStore implements ReservationStore {
         return "R" + next.longValue();
     }
 
+    // PostgreSQL's SQLSTATE for "deadlock detected". Two requests inserting overlapping stays at the
+    // same moment can each wait for the other inside the exclusion constraint; PostgreSQL then
+    // cancels one of them. Trying that one again is safe, and the second try is told the truth.
+    private static final String DEADLOCK = "40P01";
+
+    // P11: the INSERT goes through plain JDBC, on the connection that holds the request's
+    // transaction, inside a savepoint. The key claimed before it is in the same transaction, and a
+    // refused INSERT must not poison that transaction: rolling back to the savepoint undoes only
+    // this statement, so the request can still release its key and answer. (Through JPA, a failed
+    // flush would mark the whole transaction rollback-only.)
     @Override
     public void save(Reservation reservation) {
-        ReservationRow row = new ReservationRow();
-        row.id = reservation.id();
-        row.guestName = reservation.guest().name();
-        row.guestEmail = reservation.guest().email();
-        row.room = reservation.room().number();
-        row.checkIn = reservation.stay().checkIn();
-        row.checkOut = reservation.stay().checkOut();
-        row.status = statusName(reservation.status());
-        try {
-            db.persist(row);
-            db.flush(); // INSERT now: the constraint answers here, not at the end of the request
-        } catch (PersistenceException failure) {
-            if (!isOverlapRefusal(failure)) {
-                throw failure; // a duplicate id, or anything else: a real fault, not a double booking
+        boolean overlap = db.unwrap(Session.class).doReturningWork(connection -> {
+            for (int attempt = 1; ; attempt++) {
+                Savepoint savepoint = connection.setSavepoint("save_reservation");
+                try (PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO reservations (id, guest_name, guest_email, room, check_in, check_out, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""")) {
+                    insert.setString(1, reservation.id());
+                    insert.setString(2, reservation.guest().name());
+                    insert.setString(3, reservation.guest().email());
+                    insert.setString(4, reservation.room().number());
+                    insert.setObject(5, reservation.stay().checkIn());
+                    insert.setObject(6, reservation.stay().checkOut());
+                    insert.setString(7, statusName(reservation.status()));
+                    insert.executeUpdate(); // INSERT now: the constraint answers here, not at the end of the request
+                    connection.releaseSavepoint(savepoint);
+                    return false;
+                } catch (SQLException failure) {
+                    connection.rollback(savepoint); // undo only this statement; the transaction stays usable
+                    if (isOverlapRefusal(failure)) return true;
+                    if (DEADLOCK.equals(failure.getSQLState()) && attempt == 1) continue; // once, then give up
+                    throw failure; // a duplicate id, or anything else: a real fault, not a double booking
+                }
             }
-            // Two things have to happen here, and both are specific to running inside one
-            // transaction. First, take the refused row back out of the persistence context, so
-            // Hibernate does not try to write it again when it next flushes. Second, remember that
-            // the booking was refused: PostgreSQL has marked this transaction as aborted and will
-            // refuse every further statement in it with SQLSTATE 25P02, so the unit of work must
-            // roll back rather than commit. A refused booking saves nothing, so that is exactly
-            // the right ending.
-            db.detach(row);
+        });
+        if (overlap) {
+            // Remember that the booking was refused, so the unit of work rolls back rather than commits.
             refused = true;
             throw new OverlapRejectedException(
                     reservation.room().number() + " already has a confirmed reservation for these nights.");
         }
     }
 
-    // Hibernate wraps the driver's error, so the cause chain is what has to be read.
-    private static boolean isOverlapRefusal(PersistenceException failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.sql.SQLException sql
-                    && EXCLUSION_VIOLATION.equals(sql.getSQLState())
-                    && String.valueOf(sql.getMessage()).contains(NO_OVERLAP_CONSTRAINT)) {
-                return true;
-            }
-        }
-        return false;
+    private static boolean isOverlapRefusal(SQLException failure) {
+        return EXCLUSION_VIOLATION.equals(failure.getSQLState())
+                && String.valueOf(failure.getMessage()).contains(NO_OVERLAP_CONSTRAINT);
     }
 
     // Returns null when no reservation has that id.

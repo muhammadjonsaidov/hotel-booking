@@ -10,6 +10,7 @@ import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.reservations.internal.PostgresIdempotencyStore;
 import hotelbooking.reservations.internal.PostgresReservationStore;
 
 import hotelbooking.notifications.internal.EmailNotificationSender;
@@ -92,14 +93,17 @@ public class Main {
         AvailabilityCache cache = new AvailabilityCache(new AvailabilityCache.RedisKeyValueStore(redis));
         // P09 Step 1 widens the gap between the check and the save, so the race happens on every run.
         int slowStepMs = (int) (Double.parseDouble(System.getenv().getOrDefault("HOTEL_SLOW_STEP", "0")) * 1000);
-        // One request: a fresh store in its own transaction, counted for GET /stats; save what changed at the end.
+        // One request: a fresh store in its own transaction, counted for GET /stats; save what changed
+        // at the end. P11 shares that transaction - one connection - between the reservations and
+        // the idempotency keys, and commits only when the request succeeded, so a refused booking
+        // leaves no key behind, and a crash midway leaves neither the key nor the booking.
         HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
             PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), notifications, slowStepMs));
-            if (store.wasRefused()) {
-                // The booking rule refused a save, so PostgreSQL has aborted this transaction and
-                // no further statement in it can run. Nothing should be written anyway: roll back
-                // and let the endpoint answer 409.
+            PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
+            var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), notifications, slowStepMs), keys);
+            if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
+                // A refused booking, a reservation that is not there, wrong dates: nothing this
+                // request did may be kept. Roll back, and let the endpoint answer.
                 transaction.setRollbackOnly();
                 return result;
             }

@@ -178,3 +178,8 @@ The test `the_same_key_twice_makes_one_booking_and_returns_the_same_id` sends Ma
 ## Step 2: a table for the keys
 
 `db/init.sql` gains `idempotency_keys`: `key` is the primary key, so a repeated key collides in the database instead of booking again; `request_hash` lets Step 5 tell a retry from a reused key; `reservation_id` holds the booking made under the key; `created_at` lets keys be deleted after 24 hours. After `docker compose down -v` and `up -d`, `\d idempotency_keys` shows the table with `idempotency_keys_pkey`; nothing uses it yet, so 22 checks pass and the Step 1 test still gets 409.
+
+## Step 3: the key and the booking in one transaction
+
+POST /reservations reads `Idempotency-Key`; with no header it books exactly as P10 did. With one, the unit of work's one transaction claims the key (INSERT with md5 of `guestName|guestEmail|room|checkIn|checkOut`), books, writes the reservation id next to the key, and commits only a 2xx answer, so the key and the booking are kept or lost together. The key store (`IdempotencyStore`, in Reservations) talks to the request's connection in plain JDBC, and the reservation INSERT now runs in a savepoint, so a refusal by the booking rule no longer aborts the transaction (a deadlock between two simultaneous overlapping INSERTs is retried once).
+Checked against PostgreSQL: the key row held R102 and the hash `99c8ae70…`; a refused booking (409) left no key behind; the P09 race still gave one 201 and one 409. The retry with the same key now fails with 23505 duplicate key (500), and the Step 1 test fails on the reused key instead of on a 409; Step 4 answers it.
