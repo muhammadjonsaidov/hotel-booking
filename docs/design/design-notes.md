@@ -1,4 +1,4 @@
-# Hotel booking design notes
+# P03 design notes
 
 ## Why design before code
 
@@ -10,7 +10,7 @@ Cancel() lives in Reservation because cancelling changes the reservation’s own
 
 HasOverlap() lives in ReservationStore because only the store can see all reservations and check whether any blocks the requested room and dates.
 
-## Booking request traces
+## Activity traces
 
 Omar asks for R7 on 13–15 November, while Maya has 12–14. First diamond: is check-out after check-in? Yes. Second diamond: does a Confirmed booking share a night? Yes, the 13th. The request ends at “Unavailable · save nothing”.
 
@@ -43,7 +43,7 @@ Comparison: the output matches the prediction and the expected result of two Con
 Maya and Omar both received Accepted for R7 on 12–14 November, leaving two Confirmed reservations for the same nights and breaking requirement R3.
 The race occurs between store.hasOverlap(room, stay) and store.save(reservation) inside reserve(): both checks see an empty store before either request saves, so both requests proceed using their earlier answers.
 
-# Refactoring design notes
+# P04 design notes
 
 ## Refactoring
 
@@ -68,7 +68,7 @@ Tests: the initial 6 characterization tests passed throughout refactoring; the f
 Demo: the same nine output lines as before the refactoring, matched line by line.
 Race: still double-booked R7 for 12–14 November, with Maya accepted as R101 and Omar as R102; 2 Confirmed reservations, matching the previous output.
 
-# Module design notes
+# P06 design notes
 
 ## Before
 

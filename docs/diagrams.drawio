@@ -259,7 +259,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram id="booking-sequence" name="Booking sequence">
+  <diagram id="booking-sequence" name="Sequence - book">
     <mxGraphModel dx="927" dy="250" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="900" background="#f5fafc" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -321,7 +321,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram id="cancellation-sequence" name="Cancellation sequence">
+  <diagram id="cancellation-sequence" name="Sequence - cancel">
     <mxGraphModel dx="678" dy="583" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="900" background="#f5fafc" math="0" shadow="0">
       <root>
         <mxCell id="0" />
@@ -383,7 +383,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram id="booking-flow" name="Booking flow">
+  <diagram id="booking-flow" name="Activity - book">
     <mxGraphModel dx="678" dy="583" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="1200" background="#f5fafc" math="0" shadow="0">
       <root>
         <mxCell id="0" />
