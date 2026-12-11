@@ -230,3 +230,12 @@ Live, with the replica's replay paused: booking `docs/requests/maya-r8.json` ans
 ## Step 5: when a machine stops
 
 Stopping the asynchronous replica cost the bookings nothing: reads fell back to the primary, about 1 s slower each while the pool timed out. Making every commit wait for it (`remote_apply`) turned the same stop into an outage for writes: Ali's booking hung in `SyncRep`, his client gave up after 10 s, and the booking appeared when the replica came back, a lost reply exactly as in P11. His request carried no `Idempotency-Key`, so a retry would have been told 409 for his own room; with a key it would have been told R105. The primary is back to asynchronous replication. Both results are in `docs/replica-lag.md`.
+
+## Step 6: the decision recorded
+
+`docs/adr-006-read-replica.md` records:
+- Which reads go where: searches on a cache miss and the booking page to the replica; writes, and every read inside them, to the primary.
+- The exception: 5 seconds on the primary after the same client's write, about eighty times the worst lag measured.
+- The fallback to the primary when the replica does not answer.
+- The consequences: the 30-second stale search in the cache, the promise belonging to the device, a frozen replica not being detected, and bookings the replica had not received being lost with the primary.
+- What was rejected: every read on the primary, `remote_apply` with what Step 5 showed it costs, remembering the guest's log position, and a list of writers in memory.
