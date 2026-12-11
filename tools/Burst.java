@@ -1,11 +1,14 @@
 // Sends a burst of bookings as fast as it can, then reads GET /stats.
 //
 // Every booking is for a different room and night - R7 and R8, one night each, 1 to 15 December - so
-// all 30 are legal under P09's exclusion constraint and nothing is refused by the booking rule.
-// Whatever is refused here was refused by the notification queue, which is the thing being measured.
+// all 30 are legal under P09's exclusion constraint and nothing is refused by the booking rule. Each
+// guest has an account at the card company with enough for the 120 deposit (db/payments.sql).
 //
-// Start the app with HOTEL_EMAIL_SECONDS=1 first, so the confirmation sender is as slow as a real
-// mail server.
+// P12c: there is no queue to measure any more. A booking's confirmation is a row in the outbox, written
+// in the booking's own transaction, and the email service sends it later - so a slow mail server
+// (HOTEL_EMAIL_SECONDS) no longer slows a booking or refuses one, and the four notification counters
+// on GET /stats stay 0. What this measures now is the saga: hold, charge the card company, confirm.
+// Afterwards, SELECT count(*) FROM outbox WHERE NOT sent on db should reach 0 once the relay catches up.
 //
 //   java tools/Burst.java
 import java.net.URI;

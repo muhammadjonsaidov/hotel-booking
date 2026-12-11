@@ -366,3 +366,10 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 
 - If the hotel could keep its own money, I would move **the booking and its deposit** back inside one database: the reservation, the charge and the idempotency key in one transaction - no Pending, no `saga_runs`, no refund and no in-tray, and the exclusion constraint and the charge commit or roll back together.
 - [ADR-008](../adr/adr-008-sagas-and-one-database.md) written with Status, Context, Decision, Consequences and Rejected, from our own runs (R101-R104, note 9002, the R101 clash); [ADR-007](../adr/adr-007-two-phase-commit.md) marked superseded. Our additions to the sheet's Rejected: sending the email in or right after the booking's transaction.
+
+## After P12c
+
+- `tools/Burst.java` (the sheet's "no queue to measure"): only its description changed. A burst now measures the saga, not a queue: 30 accepted, 0 rejected, slowest 142 ms, 0.4 s in all; the four notification counters on `GET /stats` are 0.
+- The sheet's checks before leaving, on the stack from Step 5 plus that burst: 49 green (the sheet's 48 plus one); `SELECT count(*) FROM outbox WHERE NOT sent` 0, 31 notes and 31 emails rows, each note once; the in-tray empty (Step 4's stuck R103 lived in the databases Step 5 recreated, and is recorded in [saga-trace.md](../measurements/saga-trace.md)); every account adds up - 500 (Ali 100) minus charges plus refunds - none off; outbox-trace, saga-trace, clash-report and ADR-008 present.
+- The folder matches the sheet's Java tree, with our usual differences: documents in `docs/adr/`, `docs/design/`, `docs/measurements/`; `build.gradle.kts` instead of `pom.xml`; and the extra test files `BookingNotificationTests`, `BookingServiceTestSupport` and `FakeNotificationSender`.
+- P13 starts from this folder.
