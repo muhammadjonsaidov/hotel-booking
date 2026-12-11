@@ -174,3 +174,7 @@ Shutdown: Ctrl+C drained the 4 queued emails before exiting ("Nobody was owed an
 ## Step 1: the bug, made real
 
 The test `the_same_key_twice_makes_one_booking_and_returns_the_same_id` sends Maya's booking for R7, 12–14 November, twice with `Idempotency-Key: k-7f3a` and asserts both answers are 201 with the same body and one reservation; today the retry gets `409 Unavailable` (Status expected:<201> but was:<409>) — P09's rule refuses Maya's own room, while the store holds exactly one booking in her name.
+
+## Step 2: a table for the keys
+
+`db/init.sql` gains `idempotency_keys`: `key` is the primary key, so a repeated key collides in the database instead of booking again; `request_hash` lets Step 5 tell a retry from a reused key; `reservation_id` holds the booking made under the key; `created_at` lets keys be deleted after 24 hours. After `docker compose down -v` and `up -d`, `\d idempotency_keys` shows the table with `idempotency_keys_pkey`; nothing uses it yet, so 22 checks pass and the Step 1 test still gets 409.
