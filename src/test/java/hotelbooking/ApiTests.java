@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import hotelbooking.api.AfterCommitNotifications;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
@@ -498,5 +499,27 @@ class ApiTests {
             .andExpect(jsonPath("$.title").value("DepositDeclined"));
         assertEquals(0, store.count(), "no booking was saved");
         assertEquals(BigDecimal.valueOf(100), payments.balances().get("ali@example.com"), "and no money was taken");
+    }
+
+    // Fix after P12b Step 3: the confirmation waits for the commit. A booking the two-phase commit
+    // aborts (503) must not have emailed the guest; a committed one must.
+    @Test
+    void a_confirmation_is_sent_only_once_the_booking_is_committed() {
+        List<Confirmation> sent = new java.util.ArrayList<>();
+        Confirmation noraR101 = new Confirmation("R101", "nora@example.com", "R8",
+            LocalDate.of(2026, 11, 14), LocalDate.of(2026, 11, 16));
+
+        // Aborted: the unit of work never releases what the booking asked for.
+        AfterCommitNotifications aborted = new AfterCommitNotifications(sent::add);
+        aborted.sendConfirmation(noraR101);
+        assertEquals(List.of(), sent, "nothing is sent before the commit");
+
+        // Committed: released, and sent once.
+        AfterCommitNotifications committed = new AfterCommitNotifications(sent::add);
+        committed.sendConfirmation(noraR101);
+        assertEquals(List.of(), sent, "still nothing before the commit");
+        committed.release();
+        committed.release();
+        assertEquals(List.of(noraR101), sent, "one email, after the commit");
     }
 }

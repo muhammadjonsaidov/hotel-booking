@@ -1,5 +1,6 @@
 package hotelbooking;
 
+import hotelbooking.api.AfterCommitNotifications;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
@@ -164,42 +165,51 @@ public class Main {
         // taken - so a cancel or a read never needs the payments database. Closing deposits ends it:
         // its connection goes back to the pool, which rolls back whatever was neither committed nor
         // prepared.
-        HotelApi.UnitOfWork unitOfWork = work -> transactions.execute(transaction -> {
-            try (PostgresPaymentService deposits = new PostgresPaymentService(payments)) {
-                PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-                PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
-                var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), deposits, notifications, slowStepMs), keys);
-                if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
-                    // A refused booking, a key reused on a different request, a reservation that is
-                    // not there, a declined deposit: nothing this request did may be kept. Roll back -
-                    // the payments transaction too, if there is one, when deposits closes.
-                    transaction.setRollbackOnly();
+        // Fix after P12b Step 3: the confirmation email waits for the commit. Each request's booking
+        // service gets a sender that only holds its confirmations; they go to the real queue once
+        // transactions.execute has returned a 2xx - the commit, or the two-phase commit, went through.
+        // An aborted (503) or rolled-back booking never emails anybody.
+        HotelApi.UnitOfWork unitOfWork = work -> {
+            AfterCommitNotifications emails = new AfterCommitNotifications(notifications);
+            ResponseEntity<?> answer = transactions.execute(transaction -> {
+                try (PostgresPaymentService deposits = new PostgresPaymentService(payments)) {
+                    PostgresReservationStore store = new PostgresReservationStore(db, rooms);
+                    PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
+                    var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), deposits, emails, slowStepMs), keys);
+                    if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
+                        // A refused booking, a key reused on a different request, a reservation that is
+                        // not there, a declined deposit: nothing this request did may be kept. Roll back -
+                        // the payments transaction too, if there is one, when deposits closes.
+                        transaction.setRollbackOnly();
+                        return result;
+                    }
+                    store.saveChanges();
+                    if (deposits.takenFor() == null) {
+                        // A cancel, or a retry answered from its key: only the hotel database changed, and
+                        // the TransactionTemplate commits it.
+                        return result;
+                    }
+                    // P12b: two databases changed. They commit together, or neither does. The booking's
+                    // participant is the request's own transaction: Hibernate hands over the very
+                    // connection it holds it on.
+                    Connection booking = db.unwrap(Session.class).doReturningWork(connection -> connection);
+                    Outcome outcome = coordinator.commit(deposits.takenFor(), List.of(
+                        new PostgresParticipant("booking", booking, hotelCommits),
+                        new PostgresParticipant("payment", deposits.transaction(), paymentsCommits)));
+                    if (outcome == Outcome.ABORTED) {
+                        transaction.setRollbackOnly();
+                        return HotelApi.problem(503, "NotBooked",
+                            "The two databases could not both promise to commit, so nothing was booked.");
+                    }
+                    // Committed, by COMMIT PREPARED on the coordinator's own connections. PREPARE TRANSACTION
+                    // ended the request's transaction, so the TransactionTemplate's commit that follows
+                    // finds nothing open and sends nothing.
                     return result;
                 }
-                store.saveChanges();
-                if (deposits.takenFor() == null) {
-                    // A cancel, or a retry answered from its key: only the hotel database changed, and
-                    // the TransactionTemplate commits it.
-                    return result;
-                }
-                // P12b: two databases changed. They commit together, or neither does. The booking's
-                // participant is the request's own transaction: Hibernate hands over the very
-                // connection it holds it on.
-                Connection booking = db.unwrap(Session.class).doReturningWork(connection -> connection);
-                Outcome outcome = coordinator.commit(deposits.takenFor(), List.of(
-                    new PostgresParticipant("booking", booking, hotelCommits),
-                    new PostgresParticipant("payment", deposits.transaction(), paymentsCommits)));
-                if (outcome == Outcome.ABORTED) {
-                    transaction.setRollbackOnly();
-                    return HotelApi.problem(503, "NotBooked",
-                        "The two databases could not both promise to commit, so nothing was booked.");
-                }
-                // Committed, by COMMIT PREPARED on the coordinator's own connections. PREPARE TRANSACTION
-                // ended the request's transaction, so the TransactionTemplate's commit that follows
-                // finds nothing open and sends nothing.
-                return result;
-            }
-        });
+            });
+            if (answer != null && answer.getStatusCode().is2xxSuccessful()) emails.release();
+            return answer;
+        };
 
         // P12: the same tables on the replica (HOTEL_REPLICA_PORT only if 5433 is taken). A pool made
         // here rather than a second DataSource @Bean, because Spring Boot sets up the primary's only
