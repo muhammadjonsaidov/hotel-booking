@@ -25,4 +25,4 @@ These are estimates from assumptions, not measurements. P08 measures the real ap
 ## To measure later
 
 - p95 of 1,000 searches for 12–14 Nov, target ≤ 1 s (S1): measured in P08 - 3.4 ms without a cache, 2.4 ms with it, far inside the target ([cache-experiment.md](cache-experiment.md)).
-- Database queries per search (GET /stats): measured in P08 - 2 per search without a cache (2,000 for 1,000 searches), 2 in all with the cache (999 hits), one per room, as the estimate above assumed (40 rooms: 40) ([cache-experiment.md](cache-experiment.md)).
+- Database queries per search (GET /stats): measured in P08 - without a cache, 2 per search: one per room, as the estimate above assumes (40 with 40 rooms); with the cache, 2 for all 1,000 searches (999 hits) ([cache-experiment.md](cache-experiment.md)).
