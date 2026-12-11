@@ -37,6 +37,7 @@ Confirmation emails sent: 2
 - Accepted bookings return a reservation id, such as `Accepted R101`, and can be looked up by id in the store.
 - Cancellation keeps the reservation as Cancelled and frees its nights.
 - Notification failure keeps the booking saved and Accepted, with `notificationFailed` set to `true`.
+- A booking can be retried safely over HTTP. The client sends an `Idempotency-Key` header, made once per booking and sent unchanged on every attempt. A repeat with the same key and body answers `201` with the reservation already made and books nothing; the same key with a different booking answers `422 IdempotencyKeyReused`. Without the header, POST /reservations behaves as before.
 
 The web app keeps rooms and reservations in PostgreSQL, so bookings survive a restart; the console demo and race still use in-memory lists that are lost when the process exits. Email and SMS senders are simulated counters. In the web app the confirmation email goes onto a bounded in-memory queue (10 jobs, one background worker), so a booking answers in milliseconds even when the sender is slow; when the queue is full the email is refused and counted, and the booking still succeeds. `HOTEL_EMAIL_SECONDS=1` makes the sender as slow as a real mail server; `HOTEL_QUEUE_CAPACITY` and `HOTEL_WORKERS` size the queue. `GET /stats` publishes `notificationsAccepted`, `notificationsRejected`, `notificationsCompleted` and `notificationsQueued`, and stopping the app (Ctrl+C or SIGTERM) drains the queue first. `java tools/Burst.java` sends thirty bookings to watch it. The payment simulation returns `PAID` for positive amounts and `DECLINED` for zero or negative amounts; booking does not call it yet.
 
@@ -74,7 +75,7 @@ The app is one program with four business modules. Each has a public contract an
 | Module | Public contract | Internal implementation |
 | --- | --- | --- |
 | Rooms | `Room`, `RoomCatalog` | `InMemoryRoomCatalog` |
-| Reservations | Booking service, result, domain types and `ReservationStore` | `InMemoryReservationStore` |
+| Reservations | Booking service, result, domain types, `ReservationStore`, `IdempotencyStore` and `KeyClaim` | In-memory and PostgreSQL reservation and idempotency-key stores |
 | Payments | `PaymentService`, `PaymentStatus` | `SimulatedPaymentService` |
 | Notifications | `Confirmation`, `NotificationSender`, `CountingNotificationSender`, `NotificationCounts` | Email and SMS senders, the bounded `QueuedNotificationSender` |
 
@@ -95,12 +96,12 @@ src/main/java/hotelbooking/
 
 ## Verification
 
-`./gradlew test` runs 22 checks:
+`./gradlew test` runs 26 checks:
 
 - `BookingServiceTests`: five tests for acceptance, overlap refusal, adjacent stays, invalid dates and cancellation.
 - `BookingNotificationTests`: three tests for confirmation ids, failure handling and SMS.
 - `ArchitectureTests`: three ArchUnit rules enforcing module dependencies.
-- `ApiTests`: eleven tests. Six go through MockMvc with the in-memory store and a map-backed cache: search, booking and conflict, invalid dates, cancel twice, a cache hit, and invalidation after a booking and a cancel. Two cover concurrency: two bookings at the same moment leave one reservation, and the store refuses an overlapping save even without the pre-check. Three cover the notification queue: handing over a slow email is immediate, a burst larger than the bound is refused and counted, and a drained shutdown finishes everything it accepted.
+- `ApiTests`: fifteen tests. Six go through MockMvc with the in-memory store and a map-backed cache: search, booking and conflict, invalid dates, cancel twice, a cache hit, and invalidation after a booking and a cancel. Two cover concurrency: two bookings at the same moment leave one reservation, and the store refuses an overlapping save even without the pre-check. Three cover the notification queue: handing over a slow email is immediate, a burst larger than the bound is refused and counted, and a drained shutdown finishes everything it accepted. Four cover safe retries: the same key twice makes one booking and returns the same id, the same key on a different request answers 422, two different keys make two bookings, and the retry helper stops at its deadline.
 
 The architecture rules prevent Reservations from depending on other modules’ internals, prevent Rooms from depending on other modules, and prevent Payments and Notifications from depending on Reservations. Test code is excluded from those dependency checks.
 
@@ -118,6 +119,7 @@ The HTML test report is available at `build/reports/tests/test/index.html` after
 - [Cache decision](docs/adr-002-cache-availability.md): why only the free-room search is cached in Redis, and why booking never reads the cache.
 - [Concurrency decision](docs/adr-003-booking-concurrency.md) and [interleaving](docs/interleaving.md): why the booking rule is enforced by a PostgreSQL exclusion constraint, and what the rejected repairs cost.
 - [Notification decision](docs/adr-004-notification-concurrency.md) and [queue trace](docs/queue-trace.md): why confirmation emails go through a bounded queue, the measurements before and after, and what a killed process still loses.
+- [Idempotency decision](docs/adr-005-idempotent-booking.md): why a booking carries an `Idempotency-Key` claimed in the booking's own transaction, what a repeat and a reused key are answered, what the keys cost (24 hours, a cleanup job), and how clients retry (`Retry`: backoff, full jitter, a deadline).
 - [API contract](docs/openapi.yaml), [capacity estimate](docs/capacity.md), [API check](docs/api-check.md) and [cache experiment](docs/cache-experiment.md): the HTTP API, its expected load, its verified answers against PostgreSQL, and the search measured with and without the cache (`java tools/Measure.java` while the app runs).
 - [Diagrams](docs/diagrams.drawio): open in draw.io; the Context map and Modules pages show business ownership and module dependencies.
 
@@ -131,3 +133,4 @@ The HTML test report is available at `build/reports/tests/test/index.html` after
 6. Measured the search, cached it in Redis with a 30-second TTL and version-based invalidation, and recorded the cache decision in ADR-002.
 7. Reproduced the double booking across two instances, compared four repairs with measurements, enforced the booking rule with a PostgreSQL exclusion constraint, and recorded the decision in ADR-003.
 8. Took the confirmation email out of the booking request onto a bounded queue with a background worker, counted what it accepts, refuses and completes, drained it on shutdown, and recorded the decision and its accepted losses in ADR-004.
+9. Made a booking safe to retry: an `Idempotency-Key` claimed in the same transaction as the booking, the first answer returned to a repeat, 422 for a key reused on a different request, a retry helper with backoff, full jitter and a deadline, and the decision recorded in ADR-005.

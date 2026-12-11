@@ -283,6 +283,19 @@ class ApiTests {
     }
 
     @Test
+    void two_different_keys_make_two_bookings() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+
+        // The keys must not stop ordinary bookings: two intentions, two keys, two reservations.
+        app.perform(booking("k-maya", MAYA)).andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R101"));
+        app.perform(booking("k-nora", MAYA.replace("Maya", "Nora").replace("maya@", "nora@").replace("\"room\":\"R7\"", "\"room\":\"R8\"")))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R102"));
+
+        assertEquals(2, store.count());
+    }
+
+    @Test
     void the_retry_helper_stops_at_its_deadline() {
         AtomicInteger attempts = new AtomicInteger();
         AtomicInteger slept = new AtomicInteger();

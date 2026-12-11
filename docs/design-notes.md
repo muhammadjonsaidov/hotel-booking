@@ -199,3 +199,9 @@ On a duplicate key the endpoint now compares the stored `request_hash` with this
 ## Step 7: the decision recorded
 
 `docs/adr-005-idempotent-booking.md` records the decision: an optional Idempotency-Key, the key claimed and the booking made in one transaction, the hash comparison (201 for a retry, 422 for a reused key), and clients retrying with backoff, full jitter and a deadline. It also records the cost (a table, a row per keyed attempt, a cleanup job deleting keys after 24 hours, which is not scheduled yet), the limit (one database only; it does not replace P09's exclusion constraint) and what was rejected (checking whether the booking exists, asking before retrying, writing the key first in its own transaction, retrying without jitter).
+
+## After
+
+Checks: all 26 pass (8 behaviour tests, 3 architecture rules and 15 API tests); `--demo` and `--race` print exactly what they did in P10.
+Against PostgreSQL: the same key twice gave 201 R101 twice and one booking; the same key for R8 gave 422 IdempotencyKeyReused; two different keys made R102 and R103; a booking with no key still got 201, and repeating it without a key still got 409, as in P10.
+A client can now retry a booking and get the answer the first attempt got, never a 409 for its own room, without having to find out what happened to the first attempt. The cleanup of keys older than 24 hours is described in ADR-005 but not scheduled yet.
