@@ -303,3 +303,8 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - Maya's R7 booking left `booking-R114` and `payment-R114` prepared and `R114 commit` in `decisions`; her curl got an empty reply. Restarted normally, Omar's R7 13-15 booking waited on a lock held by `{0}` - six pid-less locks on the hotel database, four on payments. Reading the decision and running `COMMIT PREPARED` on the hotel database answered Omar 409 after 17.3 s; then on payments. Maya 20.00, Omar 380.00, nothing prepared ([two-databases.md](../measurements/two-databases.md)).
 - The app has no statement timeout on the primary (pgjdbc's default is none), so Omar's request waits as long as the promise does. A timeout would only have answered him 500 while Maya's promise went on holding R7.
 - With the email fix, the hand-finished booking sent no confirmation: the process that held it is gone. A recovery job would have to send it.
+
+## Step 6: ADR-007
+
+- [ADR-007](../adr/adr-007-two-phase-commit.md): Context from R901 (Step 2); the Decision as the coordinator's order - the work, both PREPAREs, the decision row, both COMMIT PREPAREDs, then the email - and the rules around it (402/503 aborts, nothing undone after the decision, no-deposit requests commit alone, 10 prepared slots, how to finish a stuck promise); Consequences with our own 0.5 ms median and R114's 17.3 s stuck promise, and who watches `pg_prepared_xacts`; Rejected: one after the other, one database, a saga, and a JTA transaction manager.
+- Different from the sheet's example: the email consequence is the one left after our fix (a hand-finished booking gets no email), not "queued before the commit".
