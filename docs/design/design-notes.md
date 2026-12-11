@@ -314,3 +314,5 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - All seven checks passed: `max_prepared_transactions` 10 on db, the replica and payments; Nora's booking 201 R116 left the reservation, the payment and `commit`; Ali 402 with 100.00 left; with payments stopped a valid booking got 503 in 1.1 s and neither database changed; nothing prepared on either database; 36 checks green (`--rerun-tasks`); the three documents exist. The demo still matches the README and the race still gives R7 to one guest. All four services up.
 - The folder matches the sheet's tree, with our differences: documents in `docs/adr/`, `docs/design/`, `docs/measurements/`; `build.gradle.kts` instead of `pom.xml`; and `api/AfterCommitNotifications.java` from the email fix, with its test (36 checks rather than 34 + our 1 earlier).
 - P12c starts from this folder, with both databases.
+
+# P12c design notes
