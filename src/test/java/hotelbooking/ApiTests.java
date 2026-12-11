@@ -3,15 +3,18 @@ package hotelbooking;
 // The four API tests: HTTP in, HTTP out, with the reservations in a list.
 // Run them with the other tests from the hotel-booking folder:  ./gradlew test
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -112,12 +115,23 @@ class ApiTests {
         return newApp(store, replicaIsBehind, clock, new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
     }
 
+    // P12c Step 4: afterCharge runs the moment the card company has taken the money - where a test makes the
+    // app die, as HOTEL_CRASH_AFTER_CHARGE does.
+    static MockMvc newApp(InMemoryReservationStore store, java.util.function.Consumer<String> afterCharge) {
+        return newApp(store, false, Clock.systemUTC(), new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES), afterCharge);
+    }
+
+    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card) {
+        return newApp(store, replicaIsBehind, clock, card, chargeRequest -> { });
+    }
+
     // P12: replicaIsBehind gives the app a replica that never receives a write - a replica whose
     // replay is paused, as Step 3 pauses the real one. Otherwise the replica is the primary's own
     // store: a replica that is never behind, which is what every test before P12 assumes.
     // P12c Step 3: a booking runs the saga, on the same store, keys and card company, with saga_runs and the
     // front desk in memory too.
-    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card) {
+    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card,
+                          java.util.function.Consumer<String> afterCharge) {
         Stats stats = new Stats();
         InMemoryFrontDesk desk = new InMemoryFrontDesk();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), desk, new EmailNotificationSender());
@@ -128,7 +142,7 @@ class ApiTests {
         InMemorySagaLog runs = new InMemorySagaLog();
         AvailabilityCache cache = new AvailabilityCache(new InMemoryKeyValueStore());
         BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)), card,
-            chargeRequest -> { }, cache::invalidate);
+            afterCharge, cache::invalidate);
         return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, saga,
             work -> work.apply(service, keys), // a list in memory has nothing to save at the end of a request
             (wanted, work) -> new ReadAnswer(work.apply(wanted == ReadFrom.PRIMARY ? service : replica), wanted),
@@ -518,5 +532,29 @@ class ApiTests {
         assertEquals(ReservationStatus.CANCELLED, store.find("R101").status(), "the held room was let go");
         assertEquals(0, store.countConfirmed(ROOMS.get(0), NOV_12_14), "so nothing holds it");
         assertEquals(BigDecimal.valueOf(100), card.balances().get("ali@example.com"), "and no money was taken");
+    }
+
+    // ---------------------------------------------------------------- P12c: the saga's answers
+
+    // Stands in for the app dying after the card company took the money.
+    static class CrashForTest extends RuntimeException {
+        CrashForTest(String chargeRequest) {
+            super(chargeRequest);
+        }
+    }
+
+    @Test
+    void a_repeat_while_the_booking_is_unfinished_is_told_to_wait() throws Exception {
+        MockMvc app = newApp(new InMemoryReservationStore(), chargeRequest -> {
+            throw new CrashForTest(chargeRequest);
+        });
+        // MockMvc hands the endpoint's exception back to the test instead of answering 500.
+        ServletException crashed = assertThrows(ServletException.class, () -> app.perform(booking("k-7f3a", MAYA)));
+        assertInstanceOf(CrashForTest.class, crashed.getCause());
+
+        app.perform(booking("k-7f3a", MAYA))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.title").value("BookingInProgress"))
+            .andExpect(header().string("Retry-After", "1"));
     }
 }

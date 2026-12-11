@@ -29,3 +29,24 @@ The deposit is taken by a card company now - the payments database, playing anot
 | 409 RoomWithdrawn | Cancelled; run compensating, then compensated (or stuck) | A charge, then its refund |
 | 503 DepositUnconfirmed | Cancelled; run compensating until the app next starts and the card company answers | Nothing - or a charge that a void or a refund puts right |
 | 409 BookingInProgress | A repeat of a booking still being made: send it again in a moment | - |
+
+## Step 4: a later step refused
+
+Databases recreated and Step 3's two bookings made again (Maya R101 201, Ali R102 402), so Nora's booking is R103. Our `docs/requests/nora-r8.json` is R8 14-16 November (the sheet's says 20-22), so the overlap typed by hand below is 15-17 November.
+
+- **The app dies after the charge.** Started with `HOTEL_CRASH_AFTER_CHARGE=1`, Nora's `nora-r8.json` got no answer at all (curl: empty reply, exit 52 - macOS's "Connection was reset"); the app's last line was `HOTEL_CRASH_AFTER_CHARGE: c-R103 is charged and the run still says room_reserved - stopping now.` Left behind: the card company's `c-R103 | charge | 240.00` and Nora at 260.00, the run `R103 | room_reserved | c-R103` with no outcome, and R103 **Pending**.
+- **Pending holds the room, with no app running.** An overlapping booking of R8 (15-17 November) typed in psql was refused: `conflicting key value violates exclusion constraint "reservations_no_overlap"`.
+- **Two things break.** `UPDATE rooms SET in_service = false WHERE number = 'R8'` (a burst pipe) and `UPDATE accounts SET closed = true WHERE guest_email = 'nora@example.com'` on the card company.
+- **The restart carries R103 on.** Started normally, its first line - before Tomcat opened the port - was `Recovery: R103 was room_reserved, now stuck.` The charge was asked again under the same id c-R103 and answered from the card company's record: `charges` still has one c-R103 row and Nora still 260.00. The front desk refused R8, so in one transaction the run went to compensating with outcome RoomWithdrawn and R103 became Cancelled - the room did not wait for the money. The refund r-R103 was refused because the card is closed, so the run is `stuck` with the note `refund r-R103 refused: the card is closed`.
+- **The in-tray** (`SELECT reservation_id, state, outcome, note FROM saga_runs WHERE state NOT IN ('done', 'compensated')`) lists R103 alone, with that note.
+- **The same crash with an open card.** R8 back in service, Maya booked `maya-r8.json` with the crash switch: c-R104 charged, Maya down to 20.00, no answer. R8 taken out of service, the app started: `Recovery: R104 was room_reserved, now compensated.` The card company holds `c-R104 charge 240.00` and `r-R104 refund 240.00`, Maya is back at 260.00, R104 is Cancelled, and the in-tray is unchanged.
+
+**What Nora is owed, and who has to pay it.** Nora is owed 240.00: the card company took it under c-R103 for a booking the hotel could not make (R103 Cancelled, RoomWithdrawn), and it cannot give it back to a closed card - asking again will not change that, so nothing automatic will ever pay it. A person at the hotel has to, some other way (a bank transfer, a new card), from the in-tray, and then close the run by hand. No second charge happened at any point: the request id was made once, in the first step, and every retry sent the same one.
+
+| Run | Ends as | Who finishes it |
+|---|---|---|
+| The card is declined (R102) | compensated | The saga, at once: nothing was taken |
+| The room goes out of service, card open (R104) | compensated, with a refund | The saga - here the recovery at start: the room let go, then the money given back |
+| The room goes out of service, card closed (R103) | stuck | A person, from the in-tray: the 240 is owed and nothing automatic will pay it |
+
+Recovery runs only when the app starts, so a refund the card company could not be reached for waits until then - which is why the in-tray lists every run nobody is driving (any state but done and compensated), not only the stuck ones.

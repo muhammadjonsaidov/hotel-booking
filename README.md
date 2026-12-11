@@ -11,7 +11,7 @@ Guests search for free rooms, book a stay (paying a deposit), read their booking
 You need **JDK 25** and **Docker**. The Gradle wrapper is included; the first build downloads Gradle and the dependencies.
 
 ```sh
-./gradlew test                    # 41 checks, no Docker needed
+./gradlew test                    # 42 checks, no Docker needed
 docker compose up -d --wait       # PostgreSQL, its read replica, the card company's database, the Redis cache and the message broker
 ./gradlew bootRun                 # the web app on http://localhost:5080
 ```
@@ -130,6 +130,7 @@ Every setting is an environment variable with a sensible default.
 | `HOTEL_READ_YOUR_WRITES_SECONDS` | `5` | How long a client's reads stay on the primary after it writes |
 | `HOTEL_EMAIL_SECONDS` | `0` | Simulated time to send one email. `1` behaves like a real mail server. |
 | `HOTEL_SLOW_STEP` | `0` | Seconds to pause between checking and saving a booking, to expose races |
+| `HOTEL_CRASH_AFTER_CHARGE` | unset | `1` halts the app right after the card company takes a deposit and before the saga writes it down; the next start carries the booking on |
 | `HOTEL_CRASH_BEFORE_MARK` | unset | `1` halts the app right after the relay publishes a note and before it marks it sent, so the note goes out twice |
 
 ## Demos and tools
@@ -194,7 +195,10 @@ java tools/RaceHttp.java http://localhost:5081                                  
 
 Every booking has a row in `saga_runs` in the hotel database, written with each of its steps: `room_reserved` (held, Pending), `charged`, then `done` - or `compensating` while its deposit is being given back, `compensated` once it has been, and `stuck` when the card company refused the refund and a person has to pay it some other way (the reason is in `note`).
 
+Before it takes a single request, the app carries every unfinished run on from its state - the same code a request runs, so a resumed charge is the same request id and is never taken twice - and prints `Recovery: R<n> was <state>, now <state>.` (try `HOTEL_CRASH_AFTER_CHARGE=1`). Recovery runs only at start, so a person reads the **in-tray** every day: every run nobody is driving.
+
 ```sql
+SELECT reservation_id, state, outcome, note FROM saga_runs WHERE state NOT IN ('done', 'compensated') ORDER BY reservation_id;  -- the in-tray, on db
 SELECT reservation_id, state, charge_request, refund_request, outcome, note FROM saga_runs ORDER BY reservation_id;  -- on db
 SELECT request_id, kind, amount FROM charges ORDER BY request_id;                                                   -- on payments
 ```
@@ -203,14 +207,14 @@ SELECT request_id, kind, amount FROM charges ORDER BY request_id;               
 
 ## Tests
 
-`./gradlew test` runs 41 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+`./gradlew test` runs 42 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation - every booking through the saga |
 | `BookingNotificationTests` | 3 | Confirmation ids, a confirmation that cannot be written failing the booking, SMS |
 | `ArchitectureTests` | 3 | Module boundaries: Reservations uses no other module's internals; Rooms depends on no module; Payments and Notifications do not depend on Reservations |
-| `ApiTests` | 22 | The HTTP API through MockMvc, with in-memory stores (see below) |
+| `ApiTests` | 23 | The HTTP API through MockMvc, with in-memory stores (see below) |
 | `SagaTests` | 5 | The saga on a hotel and card company in memory: a booking that goes well ends done with one charge; a declined deposit lets the room go and frees the key; a room taken out of service is refunded and let go; a refund the card refuses leaves the run stuck for a person; a run resumed after a crash charges the card once |
 | `OutboxTests` | 3 | The relay publishes before it marks; a relay killed before marking publishes the note again; a note handed over twice is emailed once |
 
@@ -221,6 +225,7 @@ The `ApiTests`, grouped by concern:
 - **Email queue (3):** handing over a slow email is immediate, a burst larger than the queue is refused and counted, and a drained shutdown finishes everything it accepted.
 - **Safe retries (4):** the same key twice makes one booking with the same id, the same key on a different request answers 422, two keys make two bookings, and the retry helper stops at its deadline.
 - **Read replica (5), with a replica that can be made to fall behind:** a booking can be read back, a guest sees their own booking while the replica is behind, a client that has not written reads the replica, reads return to the replica after the 5-second window, and a search the replica answered just after a booking is not cached.
+- **Saga answers (1):** a repeat with the same key while the first attempt is unfinished (the app died after the charge) is told 409 BookingInProgress with `Retry-After: 1`.
 - **Deposit (2):** a booking takes its deposit (240 for two nights, under charge id `c-R101`), and a declined deposit takes nothing and leaves the held reservation Cancelled.
 
 The architecture rules were proven to bite: making `BookingService` reference the internal email sender failed the expected rule while the behaviour tests still passed.
@@ -255,4 +260,4 @@ Plus the [API contract](docs/openapi.yaml), [diagrams](docs/diagrams.drawio) (op
 | 10 | P12 | A streaming read replica, its lag measured, read-your-writes for 5 s, the replica stopped with and without synchronous commit | ADR-006 |
 | — | After P12 | Stale replica answers kept out of the cache, hourly key cleanup, replica read timeout and rest period | ADR-005, ADR-006 |
 | 11 | P12b | A payments database and a deposit with every booking, committed with the hotel database by two-phase commit; the coordinator killed between the phases and finished by hand; its cost measured; confirmations sent only after the commit | ADR-007 |
-| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service; the booking made a saga - hold, charge a card company, confirm - with amends for a refused step, replacing two-phase commit | — |
+| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service; the booking made a saga - hold, charge a card company, confirm - with amends for a refused step, replacing two-phase commit; the app killed after a charge and the booking recovered at start, to stuck in the in-tray when the refund is refused | — |

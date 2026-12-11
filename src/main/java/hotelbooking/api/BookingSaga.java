@@ -140,8 +140,8 @@ public class BookingSaga {
         void run(Consumer<HotelWork> work);
     }
 
-    // What a restart did with one unfinished run.
-    public record Resumed(String reservationId, State from, State to) {}
+    // What a restart did with one unfinished run: the state it was found in, and the one it ended in.
+    public record Resumed(String reservationId, State found, State ended) {}
 
     // What a request - or a repeat with the same key - is told. Exactly one of outcome, inProgress,
     // keyReused and refused says what happened.

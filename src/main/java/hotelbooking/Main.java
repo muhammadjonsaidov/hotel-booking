@@ -92,6 +92,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 //                                  HOTEL_PORT=5081 starts a second instance; HOTEL_SLOW_STEP=1 pauses each booking 1 s between check and save
 //                                  HOTEL_EMAIL_SECONDS=1 makes each confirmation email take 1 s, like a real mail server
 //                                  HOTEL_BROKER_PORT moves the message broker off 6380 (P12c)
+//                                  HOTEL_CRASH_AFTER_CHARGE=1 stops the app after the card company takes a deposit, before the saga writes it down (P12c Step 4)
 //                                  HOTEL_CRASH_BEFORE_MARK=1 stops the app after the relay publishes a note, before it marks it sent (P12c Step 2)
 //                                  HOTEL_REPLICA_PORT moves the replica off 5433 (P12)
 //                                  HOTEL_PAYMENTS_PORT moves the card company's database off 5434 (P12b, P12c)
@@ -209,7 +210,13 @@ public class Main {
                 System.out.println("Search cache: not cleared - a search can be up to 30 seconds old.");
             }
         };
-        BookingSaga saga = new BookingSaga(hotel, card, chargeRequest -> { }, roomsChanged);
+        BookingSaga saga = new BookingSaga(hotel, card, Main::crashAfterCharge, roomsChanged);
+        // P12c Step 4: before the app takes a single request, every booking a crash left halfway is carried
+        // on from what saga_runs says - the same code a request runs, so a resumed charge is the same
+        // charge. Spring Boot opens the port only once every bean is made, this one included.
+        for (BookingSaga.Resumed run : saga.resumeUnfinished()) {
+            System.out.println("Recovery: " + run.reservationId() + " was " + run.found().text() + ", now " + run.ended().text() + ".");
+        }
 
         // A cancel: one request, a fresh store in its own transaction, counted for GET /stats; save what
         // changed at the end, and commit only a 2xx answer.
@@ -381,6 +388,17 @@ public class Main {
     static void crashBeforeMark(long noteId) {
         if ("1".equals(System.getenv("HOTEL_CRASH_BEFORE_MARK"))) {
             System.out.println("HOTEL_CRASH_BEFORE_MARK: note " + noteId + " is published and not marked sent - stopping now.");
+            System.out.flush();
+            Runtime.getRuntime().halt(1);
+        }
+    }
+
+    // P12c Step 4: the card company has taken the money, and the saga has not written it down yet.
+    // Runtime.halt stops the JVM at once, the way a crash does: no shutdown hook runs, nothing unwinds.
+    static void crashAfterCharge(String chargeRequest) {
+        if ("1".equals(System.getenv("HOTEL_CRASH_AFTER_CHARGE"))) {
+            System.out.println("HOTEL_CRASH_AFTER_CHARGE: " + chargeRequest
+                + " is charged and the run still says room_reserved - stopping now.");
             System.out.flush();
             Runtime.getRuntime().halt(1);
         }
