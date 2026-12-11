@@ -50,6 +50,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -75,6 +76,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 //                                  HOTEL_EMAIL_SECONDS=1 makes each confirmation email take 1 s, like a real mail server
 //                                  HOTEL_REPLICA_PORT moves the replica off 5433 (P12)
 //                                  HOTEL_PAYMENTS_PORT moves the payments database off 5434 (P12b)
+//                                  HOTEL_CRASH_BETWEEN_PHASES=1 stops the app after a booking's decision is written (P12b Step 5)
 // ./gradlew run --args="--demo" -> the P06 demo, with the data in lists
 // ./gradlew run --args="--race" -> two guests book the same room at the same moment
 // java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar --commit-cost -> P12b Step 4: what two-phase commit costs
@@ -157,7 +159,18 @@ public class Main {
         HikariDataSource paymentsCommits = pool("payments-commits", paymentsUrl);
         paymentsCommits.setMaximumPoolSize(2);
         paymentsCommits.setConnectionTimeout(2000);
-        TwoPhaseCommit coordinator = new TwoPhaseCommit(new PostgresDecisionLog(hotelCommits));
+        // P12b Step 5: the coordinator dies after the decision is written and before anybody is told.
+        // Runtime.halt stops the JVM at once, the way a crash does: no shutdown hook runs, nothing
+        // unwinds, nothing is sent.
+        Consumer<String> betweenPhases = transaction -> {
+            if ("1".equals(System.getenv("HOTEL_CRASH_BETWEEN_PHASES"))) {
+                System.out.println("HOTEL_CRASH_BETWEEN_PHASES: booking-" + transaction + " and payment-" + transaction
+                    + " are prepared and the decision is written; stopping before either database is told.");
+                System.out.flush();
+                Runtime.getRuntime().halt(1);
+            }
+        };
+        TwoPhaseCommit coordinator = new TwoPhaseCommit(new PostgresDecisionLog(hotelCommits), betweenPhases);
 
         // One request: a fresh store in its own transaction, counted for GET /stats; save what changed
         // at the end. P11 shares that transaction - one connection - between the reservations and

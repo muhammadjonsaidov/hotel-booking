@@ -296,3 +296,10 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - Three runs: one after the other 0.6-0.7 ms, two-phase commit 1.2 ms, every time - two-phase adds 0.5 ms, about 1.8 times ([two-phase-cost.md](../measurements/two-phase-cost.md)).
 - The course laptop measured 5.2 against 12.8 ms (2.5 times). The difference is the disk: `fsync` and `synchronous_commit` are on, but one `fdatasync` costs 59 µs here, so the extra round trips count about as much as the extra flushes.
 - The cost that matters is not the milliseconds but the locks: both the room and the money stay locked for the whole exchange, and across a network that is hundreds of milliseconds per booking.
+
+## Step 5: kill the coordinator between the phases
+
+- `HOTEL_CRASH_BETWEEN_PHASES=1` gives the coordinator a `betweenPhases` that prints both promise names and halts the JVM (`Runtime.halt`: no shutdown hook, nothing unwinds).
+- Maya's R7 booking left `booking-R114` and `payment-R114` prepared and `R114 commit` in `decisions`; her curl got an empty reply. Restarted normally, Omar's R7 13-15 booking waited on a lock held by `{0}` - six pid-less locks on the hotel database, four on payments. Reading the decision and running `COMMIT PREPARED` on the hotel database answered Omar 409 after 17.3 s; then on payments. Maya 20.00, Omar 380.00, nothing prepared ([two-databases.md](../measurements/two-databases.md)).
+- The app has no statement timeout on the primary (pgjdbc's default is none), so Omar's request waits as long as the promise does. A timeout would only have answered him 500 while Maya's promise went on holding R7.
+- With the email fix, the hand-finished booking sent no confirmation: the process that held it is gone. A recovery job would have to send it.
