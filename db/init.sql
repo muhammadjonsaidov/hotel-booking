@@ -56,3 +56,25 @@ CREATE TABLE decisions (
     decision       text NOT NULL CHECK (decision IN ('commit', 'abort')),
     decided_at     timestamptz NOT NULL DEFAULT now()
 );
+
+-- P12c Step 2: the outbox. One row per note owed - "somebody must be told about R101" - written in the
+-- booking's own transaction, so the note and the booking commit together or not at all. The relay
+-- publishes each unsent note to the broker, then marks it sent. Ids start at 9001 so a note is never
+-- mistaken for a reservation number.
+CREATE TABLE outbox (
+    id             bigint GENERATED ALWAYS AS IDENTITY (START WITH 9001) PRIMARY KEY,
+    event          text NOT NULL,
+    reservation_id text NOT NULL,
+    payload        jsonb NOT NULL,
+    sent           boolean NOT NULL DEFAULT false,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (reservation_id, event)
+);
+
+-- P12c Step 2: the email service's record of every note it has acted on - its inbox. A note handed
+-- over twice finds its id here the second time, and is not emailed again.
+CREATE TABLE emails (
+    note_id        bigint PRIMARY KEY,
+    reservation_id text NOT NULL,
+    sent_at        timestamptz NOT NULL DEFAULT now()
+);

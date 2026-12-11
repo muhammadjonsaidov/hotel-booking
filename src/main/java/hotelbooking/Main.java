@@ -1,6 +1,5 @@
 package hotelbooking;
 
-import hotelbooking.api.AfterCommitNotifications;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
@@ -25,8 +24,13 @@ import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.reservations.internal.PostgresIdempotencyStore;
 import hotelbooking.reservations.internal.PostgresReservationStore;
 
+import hotelbooking.notifications.CountingNotificationSender;
+import hotelbooking.notifications.NotificationCounts;
 import hotelbooking.notifications.internal.EmailNotificationSender;
-import hotelbooking.notifications.internal.QueuedNotificationSender;
+import hotelbooking.notifications.internal.EmailService;
+import hotelbooking.notifications.internal.OutboxNotificationSender;
+import hotelbooking.notifications.internal.OutboxRelay;
+import hotelbooking.notifications.internal.RedisStreamBroker;
 
 import hotelbooking.rooms.Room;
 import hotelbooking.rooms.RoomCatalog;
@@ -34,6 +38,9 @@ import hotelbooking.rooms.internal.InMemoryRoomCatalog;
 import hotelbooking.rooms.internal.PostgresRoomCatalog;
 
 import com.zaxxer.hikari.HikariDataSource;
+
+import io.lettuce.core.ClientOptions;
+import io.lettuce.core.SocketOptions;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -62,10 +69,14 @@ import org.hibernate.SessionFactory;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.data.redis.autoconfigure.LettuceClientConfigurationBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.datasource.DataSourceUtils;
@@ -74,6 +85,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 // ./gradlew bootRun             -> the API on http://localhost:5080, with PostgreSQL (first: docker compose up -d for PostgreSQL and Redis)
 //                                  HOTEL_PORT=5081 starts a second instance; HOTEL_SLOW_STEP=1 pauses each booking 1 s between check and save
 //                                  HOTEL_EMAIL_SECONDS=1 makes each confirmation email take 1 s, like a real mail server
+//                                  HOTEL_BROKER_PORT moves the message broker off 6380 (P12c)
+//                                  HOTEL_CRASH_BEFORE_MARK=1 stops the app after the relay publishes a note, before it marks it sent (P12c Step 2)
 //                                  HOTEL_REPLICA_PORT moves the replica off 5433 (P12)
 //                                  HOTEL_PAYMENTS_PORT moves the payments database off 5434 (P12b)
 //                                  HOTEL_CRASH_BETWEEN_PHASES=1 stops the app after a booking's decision is written (P12b Step 5)
@@ -103,6 +116,21 @@ public class Main {
         throw new IllegalStateException("A read took a deposit for " + reservationId + ".");
     };
 
+    // P12c Step 2: the queue in memory is gone, so GET /stats has no queue to count: its four
+    // notification counters stay 0. And a read books nothing, so it never owes an email; one that
+    // tried would be a bug.
+    private static final CountingNotificationSender NO_QUEUE = new CountingNotificationSender() {
+        @Override
+        public void sendConfirmation(hotelbooking.notifications.Confirmation confirmation) {
+            throw new IllegalStateException("A read confirmed " + confirmation.reservationId() + ".");
+        }
+
+        @Override
+        public NotificationCounts counts() {
+            return new NotificationCounts(0, 0, 0, 0);
+        }
+    };
+
     public static void main(String[] args) throws InterruptedException, SQLException {
         if (List.of(args).contains("--commit-cost")) CommitCost.run();
         else if (List.of(args).contains("--race")) runRace();
@@ -115,27 +143,12 @@ public class Main {
     HotelApi hotelApi(EntityManager db, TransactionTemplate transactions, StringRedisTemplate redis,
                       DataSource primary, EntityManagerFactory tables) {
         List<Room> rooms = new PostgresRoomCatalog(db).all();
-        // P10: the mail server is slow, and the booking no longer waits for it.
-        // HOTEL_EMAIL_SECONDS makes the sender as slow as a real one; the queue is what keeps that
-        // out of the request. HOTEL_QUEUE_CAPACITY and HOTEL_WORKERS size the queue and its workers.
+        // P10: the mail server is slow, and the booking does not wait for it. HOTEL_EMAIL_SECONDS
+        // makes the sender as slow as a real one. P12c Step 2: the email service below calls it, long
+        // after the booking's commit; P10's queue in memory - and its drain on shutdown, which helped
+        // only a polite stop - are gone (docs/measurements/outbox-trace.md, Step 1).
         EmailNotificationSender email = new EmailNotificationSender(
                 Double.parseDouble(System.getenv().getOrDefault("HOTEL_EMAIL_SECONDS", "0")));
-        QueuedNotificationSender notifications = new QueuedNotificationSender(email,
-                Integer.parseInt(System.getenv().getOrDefault("HOTEL_QUEUE_CAPACITY", "10")),
-                Integer.parseInt(System.getenv().getOrDefault("HOTEL_WORKERS", "1")));
-        // P10 Step 6: drain the queue before the worker stops, so a polite shutdown (Ctrl+C, a normal
-        // deploy) owes nobody an email. Nothing here helps with kill -9: see docs/measurements/queue-trace.md.
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            var before = notifications.counts();
-            System.out.println("Stopping the app with " + before.accepted() + " confirmations accepted and "
-                    + before.completed() + " sent so far...");
-            System.out.println("Draining the notification queue: " + before.queued() + " to go");
-            notifications.close(true);
-            var after = notifications.counts();
-            System.out.println("Notification worker stopped.");
-            System.out.println("accepted=" + after.accepted() + "  completed=" + after.completed() + "  queued=" + after.queued());
-            System.out.println(after.accepted() == after.completed() ? "Nobody was owed an email." : "Some guests are still owed an email.");
-        }, "notifications-drain"));
         Stats stats = new Stats();
         try (RedisConnection connection = redis.getRequiredConnectionFactory().getConnection()) {
             connection.ping(); // stop here if Redis is not running
@@ -172,6 +185,22 @@ public class Main {
         };
         TwoPhaseCommit coordinator = new TwoPhaseCommit(new PostgresDecisionLog(hotelCommits), betweenPhases);
 
+        // P12c Step 2: the relay and the email service, each on its own connections - one to the hotel
+        // database, one to the broker - so neither ever waits for a connection a request is holding.
+        int brokerPort = Integer.parseInt(System.getenv().getOrDefault("HOTEL_BROKER_PORT", "6380"));
+        OutboxRelay relay = new OutboxRelay(loopPool("relay", hotelUrl),
+            new RedisStreamBroker(brokerConnection(brokerPort)), Main::crashBeforeMark);
+        EmailService emailService = new EmailService(loopPool("email-service", hotelUrl),
+            new RedisStreamBroker(brokerConnection(brokerPort)), email);
+        relay.start();
+        emailService.start();
+        // A polite stop ends both loops between passes. A crash needs nothing: whatever was owed is
+        // still in the outbox, or pending with the broker.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            relay.stop();
+            emailService.stop();
+        }, "outbox-stop"));
+
         // One request: a fresh store in its own transaction, counted for GET /stats; save what changed
         // at the end. P11 shares that transaction - one connection - between the reservations and
         // the idempotency keys, and commits only when the request succeeded, so a refused booking
@@ -180,17 +209,17 @@ public class Main {
         // taken - so a cancel or a read never needs the payments database. Closing deposits ends it:
         // its connection goes back to the pool, which rolls back whatever was neither committed nor
         // prepared.
-        // Fix after P12b Step 3: the confirmation email waits for the commit. Each request's booking
-        // service gets a sender that only holds its confirmations; they go to the real queue once
-        // transactions.execute has returned a 2xx - the commit, or the two-phase commit, went through.
-        // An aborted (503) or rolled-back booking never emails anybody.
-        HotelApi.UnitOfWork unitOfWork = work -> {
-            AfterCommitNotifications emails = new AfterCommitNotifications(notifications);
-            ResponseEntity<?> answer = transactions.execute(transaction -> {
+        // P12c Step 2: the confirmation is a row in the outbox, written on the request's own session -
+        // so it commits with the booking (and is prepared with it, in a two-phase commit) or not at
+        // all. That also does what the fix after P12b Step 3 did by holding emails until the commit:
+        // an aborted or rolled-back booking leaves no note, so nobody is emailed.
+        HotelApi.UnitOfWork unitOfWork = work ->
+            transactions.execute(transaction -> {
                 try (PostgresPaymentService deposits = new PostgresPaymentService(payments)) {
                     PostgresReservationStore store = new PostgresReservationStore(db, rooms);
                     PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
-                    var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), deposits, emails, slowStepMs), keys);
+                    var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), deposits,
+                        new OutboxNotificationSender(db), slowStepMs), keys);
                     if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
                         // A refused booking, a key reused on a different request, a reservation that is
                         // not there, a declined deposit: nothing this request did may be kept. Roll back -
@@ -222,9 +251,6 @@ public class Main {
                     return result;
                 }
             });
-            if (answer != null && answer.getStatusCode().is2xxSuccessful()) emails.release();
-            return answer;
-        };
 
         // P12: the same tables on the replica (HOTEL_REPLICA_PORT only if 5433 is taken). A pool made
         // here rather than a second DataSource @Bean, because Spring Boot sets up the primary's only
@@ -260,7 +286,7 @@ public class Main {
             Connection connection = DataSourceUtils.getConnection(database);
             try (Session session = sessions.withOptions().connection(connection).openSession()) {
                 PostgresReservationStore store = new PostgresReservationStore(session, rooms);
-                return work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), NO_DEPOSITS, notifications));
+                return work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), NO_DEPOSITS, NO_QUEUE));
             } finally {
                 DataSourceUtils.releaseConnection(connection, database);
             }
@@ -308,7 +334,7 @@ public class Main {
             }
         }, 0, 1, TimeUnit.HOURS);
 
-        return new HotelApi(rooms, unitOfWork, reads, ownWrites, stats, cache, notifications);
+        return new HotelApi(rooms, unitOfWork, reads, ownWrites, stats, cache, NO_QUEUE);
     }
 
     // P12b: a pool on one PostgreSQL database that connects on first use, not at start-up.
@@ -320,6 +346,69 @@ public class Main {
         pool.setPassword("hotel");
         pool.setMinimumIdle(0);
         return pool;
+    }
+
+    // P12c: the relay's or the email service's own pool - one hotel connection that nothing else uses.
+    // While the database is down the pool gives up after two seconds, so the loop hears of it. A
+    // connection that broke when the database restarted is thrown away when it fails, and one that sat
+    // unused for more than half a second is tested before it is handed out.
+    static HikariDataSource loopPool(String name, String url) {
+        HikariDataSource pool = pool(name, url);
+        pool.setMaximumPoolSize(1);
+        pool.setConnectionTimeout(2000);
+        return pool;
+    }
+
+    // P12c: how the broker's connections fail fast. No retries inside the Redis client, and two-second
+    // limits to connect and to answer a command. Left to itself Lettuce reconnects on its own and keeps
+    // commands in a queue while it is disconnected; with autoReconnect off and REJECT_COMMANDS, a
+    // command sent then fails at once instead - and RedisStreamBroker.reconnect opens a new connection.
+    static final Duration REDIS_COMMAND_TIMEOUT = Duration.ofSeconds(2);
+
+    static ClientOptions failFastOptions() {
+        return ClientOptions.builder()
+            .autoReconnect(false)
+            .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
+            .socketOptions(SocketOptions.builder().connectTimeout(Duration.ofSeconds(2)).build())
+            .build();
+    }
+
+    // P12c: the search cache's connection - the one Spring Boot makes from application.properties -
+    // answers within the same two seconds, so a booking never waits long for the search cache. Unlike
+    // the broker it keeps Lettuce's own reconnecting: nothing resets the cache's shared connection, so
+    // with autoReconnect off a cache restarted once would stay unreachable until the app restarted.
+    @Bean
+    LettuceClientConfigurationBuilderCustomizer failFastCache() {
+        return client -> client.commandTimeout(REDIS_COMMAND_TIMEOUT).clientOptions(ClientOptions.builder()
+            .socketOptions(SocketOptions.builder().connectTimeout(Duration.ofSeconds(2)).build())
+            .build());
+    }
+
+    // P12c Step 2: a connection to the broker of its own, which fails fast: a broker that is down shows
+    // up in the relay's and the email service's own loops, which say so once and try every second.
+    static LettuceConnectionFactory brokerConnection(int port) {
+        LettuceClientConfiguration failFast = LettuceClientConfiguration.builder()
+            .commandTimeout(REDIS_COMMAND_TIMEOUT)
+            .clientOptions(failFastOptions())
+            .build();
+        LettuceConnectionFactory connections = new LettuceConnectionFactory(
+            new RedisStandaloneConfiguration("localhost", port), failFast);
+        // Made by hand rather than by Spring, so it is started by hand. It connects on the first
+        // command, not now, so the app starts even while the broker is down.
+        connections.afterPropertiesSet();
+        connections.start();
+        return connections;
+    }
+
+    // P12c Step 2: the relay dies after the broker has the note and before the outbox says so.
+    // Runtime.halt stops the JVM at once, the way a crash does: no shutdown hook runs, nothing unwinds,
+    // nothing is sent.
+    static void crashBeforeMark(long noteId) {
+        if ("1".equals(System.getenv("HOTEL_CRASH_BEFORE_MARK"))) {
+            System.out.println("HOTEL_CRASH_BEFORE_MARK: note " + noteId + " is published and not marked sent - stopping now.");
+            System.out.flush();
+            Runtime.getRuntime().halt(1);
+        }
     }
 
     // True when a failure was the database's (a refused or broken connection, an error it answered),

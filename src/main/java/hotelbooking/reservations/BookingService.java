@@ -60,12 +60,12 @@ public class BookingService {
             // same answer either way.
             return new BookingResult("Unavailable");
         }
-        try {
-            notifications.sendConfirmation(new Confirmation(reservation.id(), guest.email(), room.number(), stay.checkIn(), stay.checkOut()));
-        } catch (RuntimeException failure) {
-            // The booking is already saved; report the notification failure without losing it.
-            return new BookingResult("Accepted", reservation.id(), true);
-        }
+        // P12c Step 2: no try block. The confirmation is a row in the booking's own transaction now (the
+        // outbox), so a confirmation that cannot be written must fail the booking: kept, the booking
+        // would commit with nothing remembering that an email is owed. P10's rule - a failed message
+        // must not undo the booking - was right for a queue in memory and is wrong for a row in the
+        // same commit.
+        notifications.sendConfirmation(new Confirmation(reservation.id(), guest.email(), room.number(), stay.checkIn(), stay.checkOut()));
         return new BookingResult("Accepted", reservation.id());
     }
 
