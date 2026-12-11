@@ -170,3 +170,7 @@ Queue: a burst of 30 gave 30 bookings, 11 emails accepted and 19 refused and cou
 Shutdown: Ctrl+C drained the 4 queued emails before exiting ("Nobody was owed an email"); kill -9 still loses queued emails without a trace, which ADR-004 accepts until the transactional outbox (P17).
 
 # P11 design notes
+
+## Step 1: the bug, made real
+
+The test `the_same_key_twice_makes_one_booking_and_returns_the_same_id` sends Maya's booking for R7, 12–14 November, twice with `Idempotency-Key: k-7f3a` and asserts both answers are 201 with the same body and one reservation; today the retry gets `409 Unavailable` (Status expected:<201> but was:<409>) — P09's rule refuses Maya's own room, while the store holds exactly one booking in her name.

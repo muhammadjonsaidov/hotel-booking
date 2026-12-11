@@ -37,6 +37,7 @@ import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class ApiTests {
@@ -74,8 +75,13 @@ class ApiTests {
 
     // The web app with the in-memory store and cache; MockMvc sends requests to it without a network.
     static MockMvc newApp() {
+        return newApp(new InMemoryReservationStore());
+    }
+
+    // The store is handed in so a test can count what was actually saved.
+    static MockMvc newApp(InMemoryReservationStore store) {
         Stats stats = new Stats();
-        BookingService service = new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), new EmailNotificationSender());
+        BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), new EmailNotificationSender());
         // A list in memory has nothing to save at the end of a request.
         return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, work -> work.apply(service), stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
     }
@@ -234,5 +240,26 @@ class ApiTests {
         assertEquals(10, counts.completed());
         assertEquals(0, counts.queued());
         assertEquals(10, slow.sent());
+    }
+
+    // ---------------------------------------------------------------- P11: safe retries
+
+    // A POST carrying an Idempotency-Key header, as a retry would send it.
+    static MockHttpServletRequestBuilder booking(String key, String body) {
+        return post("/reservations").contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key).content(body);
+    }
+
+    @Test
+    void the_same_key_twice_makes_one_booking_and_returns_the_same_id() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+
+        String first = app.perform(booking("k-7f3a", MAYA))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String retry = app.perform(booking("k-7f3a", MAYA))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        assertEquals(first, retry);
+        assertEquals(1, store.count(), "the retry did not book again");
     }
 }
