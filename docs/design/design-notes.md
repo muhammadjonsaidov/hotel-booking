@@ -270,3 +270,11 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - `max_prepared_transactions=10` on db, the replica and payments. The default 0 refuses every `PREPARE TRANSACTION`, and a replica allowing fewer than its primary stops replaying.
 - `decisions` in the hotel database is the coordinator's log: one row per booking that changed both databases, written before either is told to finish. Empty for now.
 - Recreated with `docker compose down -v` so both scripts ran. Checked: 10 on all three servers, the four accounts, 0 decisions, the replica streaming again, and 31 checks still green.
+
+## Step 2: both or neither, by hand
+
+- Played the app in two psql sessions held open at the same time, one per database ([two-databases.md](../measurements/two-databases.md)).
+- One after the other: the hotel database committed R901, the session on payments ended without COMMIT and was rolled back. R901 was booked, nobody paid, Omar still had 500.00, and nothing recorded that the two belonged together. Repaired by hand with a DELETE.
+- Promises first: `PREPARE TRANSACTION 'booking-R902'` and `'payment-R902'`, then both sessions ended. Both promises were still listed in `pg_prepared_xacts`, R902 invisible and Omar's balance untouched. The decision `R902 commit` was written first, then `COMMIT PREPARED` on both: R902 Confirmed, Omar 380.00, nothing left prepared.
+- The lesson for Step 3: two commits always have a gap between them. Promises cannot close the gap, but they make sure nothing in it is lost, as long as the decision is written down before either side is told.
+- R902, its payment and its decision are left in place: Step 3's check expects three decisions and three payments.
