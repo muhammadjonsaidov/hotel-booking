@@ -2,7 +2,7 @@ plugins {
     id("java")
     application
     // P07: Spring Boot builds and runs the web app (./gradlew bootRun).
-    id("org.springframework.boot") version "4.1.2"
+    id("org.springframework.boot") version "4.2.0"
 }
 
 application {
