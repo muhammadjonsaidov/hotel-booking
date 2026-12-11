@@ -42,6 +42,7 @@ Each record has the same shape: Status, Context, Decision, Consequences and the 
 | [Interleaving](measurements/interleaving.md) | The statement-by-statement trace that double-books R7, and the four repairs compared. | ADR-003 |
 | [Queue trace](measurements/queue-trace.md) | Booking times with the email inside the request and on the queue, a burst, and a shutdown. | ADR-004 |
 | [Replica lag](measurements/replica-lag.md) | How far behind the replica runs, and what stopping it did with and without synchronous commit. | ADR-006 |
+| [Two databases, one booking](measurements/two-databases.md) | A booking and its deposit committed one after the other, then with prepared transactions, by hand in psql. | P12b |
 
 ## Lecture notes
 
