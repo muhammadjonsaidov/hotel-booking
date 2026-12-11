@@ -108,7 +108,7 @@ public class HotelApi {
         return answer.result();
     }
 
-    static ResponseEntity<?> problem(int status, String title, String detail) {
+    public static ResponseEntity<?> problem(int status, String title, String detail) {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(new Problem(title, status, detail));
     }
 
@@ -127,6 +127,9 @@ public class HotelApi {
         return switch (result.outcome()) {
             case "Accepted" -> ResponseEntity.status(201).body(new Booked(result.reservationId(), "Confirmed", result.notificationFailed()));
             case "Unavailable" -> problem(409, "Unavailable", "The room is booked for at least one night of this stay.");
+            // P12b: the deposit. Nothing is booked in either case, and the guest may try again.
+            case "DepositDeclined" -> problem(402, "DepositDeclined", "The deposit for this stay could not be taken.");
+            case "PaymentsUnavailable" -> problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.");
             default -> problem(400, "InvalidDates", "checkOut must be after checkIn.");
         };
     }

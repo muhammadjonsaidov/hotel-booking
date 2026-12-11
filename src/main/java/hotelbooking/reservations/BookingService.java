@@ -3,23 +3,33 @@ package hotelbooking.reservations;
 import hotelbooking.notifications.NotificationSender;
 import hotelbooking.notifications.Confirmation;
 
+import hotelbooking.payments.PaymentService;
+import hotelbooking.payments.PaymentStatus;
+
 import hotelbooking.rooms.Room;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 public class BookingService {
+    // P12b: what a booking takes from the guest's account, per night, in euros. The deposit is not given
+    // back when a guest cancels: that is the hotel's rule (docs/adr/adr-007-two-phase-commit.md).
+    public static final BigDecimal DEPOSIT_PER_NIGHT = BigDecimal.valueOf(120);
+
     private final List<Room> rooms;
     private final ReservationStore store;
+    private final PaymentService payments;
     private final NotificationSender notifications;
     private final int slowStepMs;
 
-    public BookingService(List<Room> rooms, ReservationStore store, NotificationSender notifications) {
-        this(rooms, store, notifications, 0);
+    public BookingService(List<Room> rooms, ReservationStore store, PaymentService payments, NotificationSender notifications) {
+        this(rooms, store, payments, notifications, 0);
     }
 
-    public BookingService(List<Room> rooms, ReservationStore store, NotificationSender notifications, int slowStepMs) {
+    public BookingService(List<Room> rooms, ReservationStore store, PaymentService payments, NotificationSender notifications, int slowStepMs) {
         this.rooms = rooms;
         this.store = store;
+        this.payments = payments;
         this.notifications = notifications;
         this.slowStepMs = slowStepMs;
     }
@@ -35,6 +45,13 @@ public class BookingService {
         pause(); // does nothing normally; the race demo makes this step slow
 
         Reservation reservation = new Reservation(store.nextReservationId(), guest, room, stay);
+        // P12b: the deposit comes before the save, so a guest who cannot pay leaves nothing behind -
+        // in a list in memory as well as in PostgreSQL. In PostgreSQL the two writes are in two
+        // databases, and the unit of work in Main commits them both or neither.
+        PaymentStatus paid = payments.takeDeposit(reservation.id(), guest.email(),
+            DEPOSIT_PER_NIGHT.multiply(BigDecimal.valueOf(stay.nights())));
+        if (paid == PaymentStatus.DECLINED) return new BookingResult("DepositDeclined");
+        if (paid == PaymentStatus.UNAVAILABLE) return new BookingResult("PaymentsUnavailable");
         try {
             store.save(reservation);
         } catch (OverlapRejectedException rejected) {

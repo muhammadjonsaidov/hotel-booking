@@ -4,6 +4,7 @@ import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.payments.internal.InMemoryPaymentService;
 
 import hotelbooking.rooms.Room;
 
@@ -24,11 +25,13 @@ public final class BookingServiceTestSupport {
     }
 
     // The only place that builds the service, so construction changes stay in one place.
+    // P12b: the service gets a payment service, with the four guests' accounts.
     public record Fixture(BookingService service, InMemoryReservationStore store, FakeNotificationSender sender) {}
 
     public static Fixture newService(boolean failingSender) {
         InMemoryReservationStore store = new InMemoryReservationStore();
         FakeNotificationSender sender = new FakeNotificationSender(failingSender);
-        return new Fixture(new BookingService(List.of(R7, R8), store, sender), store, sender);
+        return new Fixture(new BookingService(List.of(R7, R8), store,
+                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), sender), store, sender);
     }
 }

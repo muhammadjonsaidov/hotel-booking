@@ -3,6 +3,7 @@ package hotelbooking;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
+import hotelbooking.payments.internal.InMemoryPaymentService;
 
 import hotelbooking.notifications.internal.SmsNotificationSender;
 
@@ -35,7 +36,8 @@ public class BookingNotificationTests {
     @Test
     public void sms_confirmations_need_no_change_to_BookingService() {
         SmsNotificationSender sms = new SmsNotificationSender();
-        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(), sms);
+        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(),
+                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), sms);
         service.reserve(MAYA, R7, nov(12, 14));
         assertEquals(1, sms.sent());
     }
