@@ -1,13 +1,15 @@
-// Sends two concurrent POST /reservations for the same room and nights; prints both answers and the confirmed count.
-// Usage: java tools/RaceHttp.java [second-instance-url]; start the app with HOTEL_SLOW_STEP=1 to widen the gap.
-// The second request starts 500 ms later so both land in the check-to-save gap in a fixed order; the head start
-// also covers the first request warming up the insert path, which the GET /stats warm-up cannot reach.
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.concurrent.CompletableFuture;
 
+/**
+ * Sends two concurrent POST /reservations for the same room and nights; prints both answers and the confirmed count.
+ * Usage: java tools/RaceHttp.java [second-instance-url]; start the app with HOTEL_SLOW_STEP=1 to widen the gap.
+ * The second request starts 500 ms later so both land in the check-to-save gap in a fixed order; the head start
+ * also covers the first request warming up the insert path, which the GET /stats warm-up cannot reach.
+ */
 public class RaceHttp {
     static final String MAYA = """
             {"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}""";
@@ -19,7 +21,7 @@ public class RaceHttp {
         String omarBase = args.length > 0 ? args[0] : mayaBase;
         HttpClient client = HttpClient.newHttpClient();
 
-        // Warm-up: absorbs first-request start-up cost so it does not reorder the race.
+        /* Warm-up: absorbs first-request start-up cost so it does not reorder the race. */
         client.send(HttpRequest.newBuilder(URI.create(mayaBase + "/stats")).build(),
                 HttpResponse.BodyHandlers.ofString());
 
@@ -27,9 +29,9 @@ public class RaceHttp {
         if (!omarBase.equals(mayaBase)) System.out.println("Maya -> " + mayaBase + "   Omar -> " + omarBase);
         System.out.println();
 
-        // Start both before awaiting either, so they run concurrently.
+        /* Start both before awaiting either, so they run concurrently. */
         CompletableFuture<String> maya = book(client, mayaBase, MAYA);
-        Thread.sleep(500); // head start for the first request (see header)
+        Thread.sleep(500); /* head start for the first request (see header) */
         CompletableFuture<String> omar = book(client, omarBase, OMAR);
 
         String mayaAnswer = maya.join();

@@ -19,13 +19,13 @@ import hotelbooking.notifications.internal.OutboxRelay;
 import hotelbooking.notifications.internal.RedisStreamBroker.Delivery;
 import org.junit.jupiter.api.Test;
 
-// P12c Step 2: the outbox, the relay and the email service, with lists for the table and the broker.
+/** P12c Step 2: the outbox, the relay and the email service, with lists for the table and the broker. */
 class OutboxTests {
-    // As PostgreSQL writes a jsonb value back: keys in its own order, a space after each colon and comma.
+    /** As PostgreSQL writes a jsonb value back: keys in its own order, a space after each colon and comma. */
     static final String PAYLOAD = "{\"room\": \"R7\", \"checkIn\": \"2026-11-12\", \"checkOut\": \"2026-11-14\", "
         + "\"guestEmail\": \"maya@example.com\", \"reservationId\": \"R101\"}";
 
-    // The outbox table as a list. events records every call, in order, so a test can read the order.
+    /** The outbox table as a list. events records every call, in order, so a test can read the order. */
     static class ListOutbox implements OutboxRelay.Outbox {
         final List<Note> notes = List.of(new Note(9001, OutboxNotificationSender.CONFIRMED_EVENT, "R101", PAYLOAD));
         final Set<Long> sent = new HashSet<>();
@@ -63,11 +63,11 @@ class OutboxTests {
 
         @Override
         public void reconnect() {
-            // A list never loses its connection.
+            /* A list never loses its connection. */
         }
     }
 
-    // Stands in for the process dying: nothing after it runs.
+    /** Stands in for the process dying: nothing after it runs. */
     static class Crash extends RuntimeException {
         Crash(String message) {
             super(message);
@@ -107,11 +107,11 @@ class OutboxTests {
         List<String> events = new ArrayList<>();
         ListOutbox outbox = new ListOutbox(events);
         ListBroker broker = new ListBroker(events);
-        // Published, then the process dies.
+        /* Published, then the process dies. */
         assertThrows(Crash.class, () -> OutboxRelay.relayOne(outbox, broker, noteId -> {
             throw new Crash("stopped after publishing note " + noteId);
         }));
-        OutboxRelay.relayOne(outbox, broker, noteId -> { }); // the restarted relay finds it unsent
+        OutboxRelay.relayOne(outbox, broker, noteId -> { }); /* the restarted relay finds it unsent */
         assertEquals(List.of(9001L, 9001L), broker.published, "at least once: the note went out twice");
         assertEquals(Set.of(9001L), outbox.sent);
     }
@@ -122,7 +122,7 @@ class OutboxTests {
         CountingSender sender = new CountingSender();
         Note note = new Note(9001, OutboxNotificationSender.CONFIRMED_EVENT, "R101", PAYLOAD);
         boolean first = EmailService.handle(new Delivery("1796038504950-0", note), emails, sender);
-        boolean second = EmailService.handle(new Delivery("1796038505152-0", note), emails, sender); // same note, a second entry
+        boolean second = EmailService.handle(new Delivery("1796038505152-0", note), emails, sender); /* same note, a second entry */
         assertEquals(List.of(true, false), List.of(first, second));
         assertEquals(1, sender.sent);
     }

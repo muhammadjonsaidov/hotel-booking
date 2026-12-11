@@ -7,7 +7,7 @@ import hotelbooking.reservations.SpecialRequestState;
 import hotelbooking.rooms.Room;
 import java.util.Map;
 
-// Delegates to the real store and counts each call as one database query.
+/** Delegates to the real store and counts each call as one database query. */
 public class CountingReservationStore implements ReservationStore {
     private final ReservationStore store;
     private final Stats stats;
@@ -53,7 +53,7 @@ public class CountingReservationStore implements ReservationStore {
         return store.countConfirmed(room, stay);
     }
 
-    // P12c Step 5: the three special-request statements count as database queries too.
+    /** P12c Step 5: the three special-request statements count as database queries too. */
     @Override
     public SpecialRequestState lockSpecialRequest(String id) {
         stats.databaseQueries.incrementAndGet();

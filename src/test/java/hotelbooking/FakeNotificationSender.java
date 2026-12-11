@@ -6,7 +6,7 @@ import hotelbooking.notifications.Confirmation;
 import java.util.ArrayList;
 import java.util.List;
 
-// A test sender that records reservation ids or fails on purpose.
+/** A test sender that records reservation ids or fails on purpose. */
 public class FakeNotificationSender implements NotificationSender {
     private final boolean fail;
     private final List<String> sent = new ArrayList<>();

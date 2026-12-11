@@ -7,7 +7,7 @@ import hotelbooking.reservations.Versions.Comparison;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-// P12c Step 5: per-machine version counters; compares an edit's base version with the stored one.
+/** P12c Step 5: per-machine version counters; compares an edit's base version with the stored one. */
 class VersionTests {
     @Test
     void an_edit_that_saw_exactly_what_is_stored_is_the_same() {
@@ -27,7 +27,7 @@ class VersionTests {
 
     @Test
     void two_edits_that_never_saw_each_other_clash() {
-        // A machine missing from one side counts as 0 there.
+        /* A machine missing from one side counts as 0 there. */
         assertEquals(Comparison.CLASH, Versions.compare(Map.of("B", 1), Map.of("A", 1)));
     }
 }

@@ -1,5 +1,3 @@
-// Sends 1,000 sequential searches; prints latency (average, p95, total) and cost (GET /stats before/after delta).
-// Usage: java tools/Measure.java [checkIn checkOut]   (default 2026-11-12 2026-11-14)
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -9,10 +7,14 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/**
+ * Sends 1,000 sequential searches; prints latency (average, p95, total) and cost (GET /stats before/after delta).
+ * Usage: java tools/Measure.java [checkIn checkOut]   (default 2026-11-12 2026-11-14)
+ */
 public class Measure {
     static final int SEARCHES = 1000;
     static final String[] NAMES = {"searches", "databaseQueries", "cacheHits", "cacheMisses"};
-    // Shared client keeps one connection to the app open across requests.
+    /** Shared client keeps one connection to the app open across requests. */
     static final HttpClient CLIENT = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
     static String get(String path) throws Exception {
@@ -25,7 +27,7 @@ public class Measure {
         return response.body();
     }
 
-    // Extracts the four GET /stats counters (e.g. "searches":12) with a regex instead of a JSON library.
+    /** Extracts the four GET /stats counters (e.g. "searches":12) with a regex instead of a JSON library. */
     static long[] counts(String json) {
         long[] values = new long[NAMES.length];
         for (int i = 0; i < NAMES.length; i++) {
@@ -55,12 +57,12 @@ public class Measure {
         long[] after = counts(get("/stats"));
 
         Arrays.sort(times);
-        double p95 = times[(int) Math.ceil(0.95 * SEARCHES) - 1]; // 950 of the 1,000 searches were this fast or faster
+        double p95 = times[(int) Math.ceil(0.95 * SEARCHES) - 1]; /* 950 of the 1,000 searches were this fast or faster */
         StringBuilder difference = new StringBuilder();
         for (int i = 0; i < NAMES.length; i++) {
             difference.append(i == 0 ? "" : ",").append('"').append(NAMES[i]).append("\":").append(after[i] - before[i]);
         }
-        // Locale.ROOT: always 2.0, never 2,0, regardless of system locale.
+        /* Locale.ROOT: always 2.0, never 2,0, regardless of system locale. */
         System.out.println(SEARCHES + " searches for " + checkIn + " to " + checkOut);
         System.out.println(String.format(Locale.ROOT, "Average: %.1f ms", Arrays.stream(times).sum() / SEARCHES));
         System.out.println(String.format(Locale.ROOT, "p95: %.1f ms", p95));

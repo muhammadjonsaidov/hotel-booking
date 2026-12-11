@@ -13,10 +13,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-// P09 Step 3: list-backed store; save checks and appends under one lock, so two threads cannot both save
-// overlapping reservations. The lock does not cover a second instance of the app.
+/**
+ * P09 Step 3: list-backed store; save checks and appends under one lock, so two threads cannot both save
+ * overlapping reservations. The lock does not cover a second instance of the app.
+ */
 public class InMemoryReservationStore implements ReservationStore {
-    // P12c Step 5: one row of the clashes table - the stored request and the one that was not applied.
+    /** P12c Step 5: one row of the clashes table - the stored request and the one that was not applied. */
     public record Clash(String reservationId, String keptRequest, Map<String, Integer> keptVersion,
                         String otherRequest, Map<String, Integer> otherVersion) {}
 
@@ -38,7 +40,7 @@ public class InMemoryReservationStore implements ReservationStore {
         }
     }
 
-    // Safe for the same reason as save: it holds the same lock.
+    /** Safe for the same reason as save: it holds the same lock. */
     @Override
     public String nextReservationId() {
         synchronized (gate) {
@@ -57,7 +59,7 @@ public class InMemoryReservationStore implements ReservationStore {
         }
     }
 
-    // Returns null when no reservation has that id.
+    /** Returns null when no reservation has that id. */
     @Override
     public Reservation find(String id) {
         synchronized (gate) {
@@ -72,7 +74,7 @@ public class InMemoryReservationStore implements ReservationStore {
         }
     }
 
-    // No FOR UPDATE equivalent: edits are serialised only in PostgreSQL; in-memory tests send one at a time.
+    /** No FOR UPDATE equivalent: edits are serialised only in PostgreSQL; in-memory tests send one at a time. */
     @Override
     public SpecialRequestState lockSpecialRequest(String id) {
         Reservation reservation = find(id);
@@ -93,7 +95,7 @@ public class InMemoryReservationStore implements ReservationStore {
         }
     }
 
-    // What the clashes table would hold.
+    /** What the clashes table would hold. */
     public List<Clash> clashes() {
         synchronized (gate) {
             return List.copyOf(clashes);

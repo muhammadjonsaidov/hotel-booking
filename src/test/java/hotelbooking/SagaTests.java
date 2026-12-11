@@ -32,12 +32,12 @@ import hotelbooking.rooms.Room;
 import hotelbooking.rooms.internal.InMemoryFrontDesk;
 import org.junit.jupiter.api.Test;
 
-// P12c Steps 3 and 4: the booking as a saga, on a hotel and a card company kept in memory.
+/** P12c Steps 3 and 4: the booking as a saga, on a hotel and a card company kept in memory. */
 class SagaTests {
     static final Room R8 = new Room("R8", "Deluxe");
     static final Guest NORA = new Guest("Nora", "nora@example.com");
     static final Guest ALI = new Guest("Ali", "ali@example.com");
-    static final DateRange STAY = new DateRange(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 22)); // two nights: a deposit of 240
+    static final DateRange STAY = new DateRange(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 22)); /* two nights: a deposit of 240 */
 
     static class CountingSender implements NotificationSender {
         final List<String> sent = new ArrayList<>();
@@ -48,14 +48,14 @@ class SagaTests {
         }
     }
 
-    // Stands in for the app dying: nothing after it runs.
+    /** Stands in for the app dying: nothing after it runs. */
     static class Crash extends RuntimeException {
         Crash(String chargeRequest) {
             super(chargeRequest);
         }
     }
 
-    // One hotel - store, keys, saga_runs, front desk, card company - shared by every saga built on it.
+    /** One hotel - store, keys, saga_runs, front desk, card company - shared by every saga built on it. */
     static class InMemoryHotel {
         final InMemoryReservationStore store = new InMemoryReservationStore();
         final InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore();
@@ -102,7 +102,7 @@ class SagaTests {
     @Test
     void a_room_that_goes_out_of_service_is_refunded_and_let_go() {
         InMemoryHotel hotel = new InMemoryHotel();
-        // Between the charge and the confirm, the front desk takes R8 out of service.
+        /* Between the charge and the confirm, the front desk takes R8 out of service. */
         SagaAnswer answer = hotel.saga(chargeRequest -> hotel.desk.takeOutOfService("R8")).book(NORA, R8, STAY);
         assertEquals(Outcome.ROOM_WITHDRAWN, answer.outcome());
         assertEquals(State.COMPENSATED, hotel.state());
@@ -128,13 +128,13 @@ class SagaTests {
     @Test
     void a_run_resumed_after_a_crash_charges_the_card_once() {
         InMemoryHotel hotel = new InMemoryHotel();
-        // Charged, then the app dies.
+        /* Charged, then the app dies. */
         assertThrows(Crash.class, () -> hotel.saga(chargeRequest -> {
             throw new Crash(chargeRequest);
         }).book(NORA, R8, STAY));
         assertEquals(State.ROOM_RESERVED, hotel.state(), "the run never heard about the charge");
 
-        List<Resumed> resumed = hotel.saga().resumeUnfinished(); // the restarted app
+        List<Resumed> resumed = hotel.saga().resumeUnfinished(); /* the restarted app */
         assertEquals(List.of(new Resumed("R101", State.ROOM_RESERVED, State.DONE)), resumed);
         assertEquals(List.of("charge c-R101", "charge c-R101"), hotel.card.calls(), "the same request id, sent again");
         assertEquals(Map.of("c-R101", new Decision("charge", BigDecimal.valueOf(240))), hotel.card.charges(), "and taken once");

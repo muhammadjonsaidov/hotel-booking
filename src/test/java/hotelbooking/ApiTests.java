@@ -1,6 +1,5 @@
 package hotelbooking;
 
-// HTTP-level API tests via MockMvc, backed by in-memory stores.
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,6 +63,9 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+/**
+ * HTTP-level API tests via MockMvc, backed by in-memory stores.
+ */
 class ApiTests {
     static final List<Room> ROOMS = List.of(new Room("R7", "Standard"), new Room("R8", "Deluxe"));
     static final DateRange NOV_12_14 = new DateRange(LocalDate.of(2026, 11, 12), LocalDate.of(2026, 11, 14));
@@ -77,7 +79,7 @@ class ApiTests {
     static final String ONLY_R8 = """
         {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}""";
 
-    // In-memory stand-in for Redis; TTL is ignored since tests finish well within 30 s.
+    /** In-memory stand-in for Redis; TTL is ignored since tests finish well within 30 s. */
     static class InMemoryKeyValueStore implements AvailabilityCache.KeyValueStore {
         private final Map<String, String> values = new HashMap<>();
 
@@ -97,17 +99,17 @@ class ApiTests {
         }
     }
 
-    // The app wired with in-memory store and cache, driven through MockMvc.
+    /** The app wired with in-memory store and cache, driven through MockMvc. */
     static MockMvc newApp() {
         return newApp(new InMemoryReservationStore());
     }
 
-    // Takes the store so a test can inspect what was saved.
+    /** Takes the store so a test can inspect what was saved. */
     static MockMvc newApp(InMemoryReservationStore store) {
         return newApp(store, false, Clock.systemUTC());
     }
 
-    // P12b: takes the card company so a test can check balances.
+    /** P12b: takes the card company so a test can check balances. */
     static MockMvc newApp(InMemoryReservationStore store, InMemoryCardCompany card) {
         return newApp(store, false, Clock.systemUTC(), card);
     }
@@ -116,7 +118,7 @@ class ApiTests {
         return newApp(store, replicaIsBehind, clock, new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
     }
 
-    // P12c Step 4: afterCharge runs right after the charge; tests use it to crash, like HOTEL_CRASH_AFTER_CHARGE.
+    /** P12c Step 4: afterCharge runs right after the charge; tests use it to crash, like HOTEL_CRASH_AFTER_CHARGE. */
     static MockMvc newApp(InMemoryReservationStore store, java.util.function.Consumer<String> afterCharge) {
         return newApp(store, false, Clock.systemUTC(), new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES), afterCharge);
     }
@@ -125,8 +127,10 @@ class ApiTests {
         return newApp(store, replicaIsBehind, clock, card, chargeRequest -> { });
     }
 
-    // P12: replicaIsBehind gives a replica that never receives writes; otherwise reads use the primary's store.
-    // P12c Step 3: bookings run the saga over the same store, keys and card company, all in memory.
+    /**
+     * P12: replicaIsBehind gives a replica that never receives writes; otherwise reads use the primary's store.
+     * P12c Step 3: bookings run the saga over the same store, keys and card company, all in memory.
+     */
     static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card,
                           java.util.function.Consumer<String> afterCharge) {
         Stats stats = new Stats();
@@ -135,19 +139,19 @@ class ApiTests {
         BookingService replica = replicaIsBehind
             ? new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), desk, new EmailNotificationSender())
             : service;
-        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); // shared for the whole test, like the real table
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); /* shared for the whole test, like the real table */
         InMemorySagaLog runs = new InMemorySagaLog();
         AvailabilityCache cache = new AvailabilityCache(new InMemoryKeyValueStore());
         BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)), card,
             afterCharge, cache::invalidate);
         return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, saga,
-            work -> work.apply(service, keys), // in-memory store: nothing to commit per request
+            work -> work.apply(service, keys), /* in-memory store: nothing to commit per request */
             (wanted, work) -> new ReadAnswer(work.apply(wanted == ReadFrom.PRIMARY ? service : replica), wanted),
             new ReadYourWrites(clock, Duration.ofSeconds(5)),
             stats, cache)).build();
     }
 
-    // Manually advanced clock for the read-your-writes window.
+    /** Manually advanced clock for the read-your-writes window. */
     static class TestClock extends Clock {
         Instant now = Instant.parse("2026-11-12T09:00:00Z");
 
@@ -167,7 +171,7 @@ class ApiTests {
         }
     }
 
-    // GET that replays the cookies set by an earlier response, as a browser would.
+    /** GET that replays the cookies set by an earlier response, as a browser would. */
     static MockHttpServletRequestBuilder read(String path, MvcResult after) {
         Cookie[] cookies = after.getResponse().getCookies();
         return cookies.length == 0 ? get(path) : get(path).cookie(cookies);
@@ -236,10 +240,10 @@ class ApiTests {
         app.perform(get(SEARCH)).andExpect(content().string(BOTH_FREE));
     }
 
-    // ---- P09: concurrent bookings
+    /** ---- P09: concurrent bookings */
     @Test
     void two_bookings_at_the_same_moment_give_the_room_one_reservation() throws Exception {
-        // P09 Step 1's race: both requests pass the pre-check; only one may be saved.
+        /* P09 Step 1's race: both requests pass the pre-check; only one may be saved. */
         InMemoryReservationStore rows = new InMemoryReservationStore();
         Stats stats = new Stats();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(rows, stats),
@@ -249,7 +253,7 @@ class ApiTests {
         BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)),
                 new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
 
-        // Both threads land between the overlap check and the save of the hold.
+        /* Both threads land between the overlap check and the save of the hold. */
         var maya = CompletableFuture.supplyAsync(
                 () -> saga.book(new Guest("Maya", "maya@example.com"), ROOMS.get(0), NOV_12_14));
         var omar = CompletableFuture.supplyAsync(
@@ -263,7 +267,7 @@ class ApiTests {
 
     @Test
     void the_store_refuses_an_overlapping_save_even_without_the_pre_check() {
-        // Mirrors PostgreSQL's exclusion constraint: save itself refuses, with no hasOverlap pre-check.
+        /* Mirrors PostgreSQL's exclusion constraint: save itself refuses, with no hasOverlap pre-check. */
         InMemoryReservationStore store = new InMemoryReservationStore();
         store.save(new Reservation("R101", new Guest("Maya", "maya@example.com"), ROOMS.get(0), NOV_12_14));
 
@@ -273,8 +277,10 @@ class ApiTests {
         assertEquals(1, store.countConfirmed(ROOMS.get(0), NOV_12_14));
     }
 
-    // ---- P10: the notification queue
-    // Arbitrary confirmation for the queue tests; contents are irrelevant.
+    /**
+     * ---- P10: the notification queue
+     * Arbitrary confirmation for the queue tests; contents are irrelevant.
+     */
     static Confirmation aConfirmation(int number) {
         return new Confirmation("R" + (101 + number), "guest" + number + "@example.com", "R7",
                 LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2));
@@ -282,7 +288,7 @@ class ApiTests {
 
     @Test
     void a_booking_does_not_wait_for_a_slow_confirmation() {
-        // A one-second email send must not delay the booking.
+        /* A one-second email send must not delay the booking. */
         EmailNotificationSender slow = new EmailNotificationSender(1);
         QueuedNotificationSender notifications = new QueuedNotificationSender(slow, 10, 1);
 
@@ -298,8 +304,10 @@ class ApiTests {
 
     @Test
     void a_burst_larger_than_the_bound_is_refused_and_counted() {
-        // 30 confirmations into a queue of 10. The split depends on worker scheduling,
-        // so the bound's guarantees are asserted rather than exact counts.
+        /*
+         * 30 confirmations into a queue of 10. The split depends on worker scheduling,
+         * so the bound's guarantees are asserted rather than exact counts.
+         */
         QueuedNotificationSender notifications =
                 new QueuedNotificationSender(new EmailNotificationSender(1), 10, 1);
 
@@ -311,7 +319,7 @@ class ApiTests {
         assertEquals(30, counts.accepted() + counts.rejected());
         assertTrue(counts.queued() <= 10, "the queue never grows past its bound");
         assertTrue(counts.rejected() > 0, "and the bound really did refuse some");
-        // Not an equality: a job being sent is neither queued nor completed (at most one per worker).
+        /* Not an equality: a job being sent is neither queued nor completed (at most one per worker). */
         long inFlight = counts.accepted() - counts.completed() - counts.queued();
         assertTrue(inFlight >= 0 && inFlight <= 1, "at most one job per worker can be in flight");
         notifications.close(false);
@@ -334,9 +342,9 @@ class ApiTests {
         assertEquals(10, slow.sent());
     }
 
-    // ---- P11: safe retries
+    /* ---- P11: safe retries */
 
-    // POST with an Idempotency-Key header, as a client retry sends it.
+    /** POST with an Idempotency-Key header, as a client retry sends it. */
     static MockHttpServletRequestBuilder booking(String key, String body) {
         return post("/reservations").contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", key).content(body);
     }
@@ -375,7 +383,7 @@ class ApiTests {
         InMemoryReservationStore store = new InMemoryReservationStore();
         MockMvc app = newApp(store);
 
-        // Distinct keys do not block ordinary bookings: two keys, two reservations.
+        /* Distinct keys do not block ordinary bookings: two keys, two reservations. */
         app.perform(booking("k-maya", MAYA)).andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R101"));
         app.perform(booking("k-nora", MAYA.replace("Maya", "Nora").replace("maya@", "nora@").replace("\"room\":\"R7\"", "\"room\":\"R8\"")))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R102"));
@@ -389,8 +397,10 @@ class ApiTests {
         AtomicInteger slept = new AtomicInteger();
         AtomicInteger clock = new AtomicInteger();
 
-        // Always fails, so only the deadline ends it. Waits are fixed at the ceiling; sleep and clock
-        // are fake (sleeping advances the clock, attempts take no time), so the result is fast and exact.
+        /*
+         * Always fails, so only the deadline ends it. Waits are fixed at the ceiling; sleep and clock
+         * are fake (sleeping advances the clock, attempts take no time), so the result is fast and exact.
+         */
         IllegalStateException failure = assertThrows(IllegalStateException.class, () -> Retry.<String>withBackoff(
             () -> {
                 attempts.incrementAndGet();
@@ -402,10 +412,10 @@ class ApiTests {
             }, clock::get));
 
         assertEquals("the server never answered", failure.getMessage());
-        assertEquals(4, attempts.get());  // waits of 100, 200, 400 fit in 1000 ms; the next 800 does not
-        assertEquals(700, slept.get());   // 100 + 200 + 400
+        assertEquals(4, attempts.get());  /* waits of 100, 200, 400 fit in 1000 ms; the next 800 does not */
+        assertEquals(700, slept.get());   /* 100 + 200 + 400 */
 
-        // Each attempt now takes 300 ms; a deadline counting only sleep would allow 4 attempts (1900 ms).
+        /* Each attempt now takes 300 ms; a deadline counting only sleep would allow 4 attempts (1900 ms). */
         attempts.set(0);
         slept.set(0);
         clock.set(0);
@@ -420,11 +430,11 @@ class ApiTests {
                 clock.addAndGet(ms);
             }, clock::get));
 
-        assertEquals(3, attempts.get());  // attempts end at 300, 700, 1200; a further 400 ms wait would pass 1000 ms
-        assertEquals(300, slept.get());   // 100 + 200
+        assertEquals(3, attempts.get());  /* attempts end at 300, 700, 1200; a further 400 ms wait would pass 1000 ms */
+        assertEquals(300, slept.get());   /* 100 + 200 */
     }
 
-    // ---- P12: the read replica
+    /* ---- P12: the read replica */
 
     @Test
     void a_booking_can_be_read_back() throws Exception {
@@ -447,7 +457,7 @@ class ApiTests {
 
         MvcResult page = app.perform(read("/reservations/R101", booked)).andReturn();
 
-        assertEquals(200, page.getResponse().getStatus()); // 404 in P12 Step 3: the replica lags behind
+        assertEquals(200, page.getResponse().getStatus()); /* 404 in P12 Step 3: the replica lags behind */
         assertEquals("primary", answeredBy(page));
     }
 
@@ -456,7 +466,7 @@ class ApiTests {
         MockMvc app = newApp(new InMemoryReservationStore(), true, Clock.systemUTC());
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
 
-        // No cookie (another guest or device): the replica answers and is legitimately behind.
+        /* No cookie (another guest or device): the replica answers and is legitimately behind. */
         MvcResult page = app.perform(get("/reservations/R101")).andReturn();
 
         assertEquals(404, page.getResponse().getStatus());
@@ -472,7 +482,7 @@ class ApiTests {
         clock.now = clock.now.plusMillis(4900);
         assertEquals("primary", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
 
-        clock.now = clock.now.plusMillis(200); // 5.1 s after booking: window closed
+        clock.now = clock.now.plusMillis(200); /* 5.1 s after booking: window closed */
         assertEquals("replica", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
     }
 
@@ -482,38 +492,42 @@ class ApiTests {
         MockMvc app = newApp(new InMemoryReservationStore(), true, clock);
         MvcResult booked = app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA)).andReturn();
 
-        // Omar searches right after; the replica lacks Maya's booking. Brief staleness is acceptable,
-        // but this answer must not be cached in Redis for 30 s.
+        /*
+         * Omar searches right after; the replica lacks Maya's booking. Brief staleness is acceptable,
+         * but this answer must not be cached in Redis for 30 s.
+         */
         MvcResult omar = app.perform(get(SEARCH)).andExpect(content().string(BOTH_FREE)).andReturn();
         assertEquals("replica", answeredBy(omar));
 
-        // Maya searches with her cookie; a cached replica answer would wrongly show R7 free.
+        /* Maya searches with her cookie; a cached replica answer would wrongly show R7 free. */
         clock.now = clock.now.plusMillis(500);
         MvcResult maya = app.perform(read(SEARCH, booked)).andExpect(content().string(ONLY_R8)).andReturn();
         assertEquals("primary", answeredBy(maya));
     }
 
-    // ---- P12b: a deposit with every booking
-    // P12b: 120 EUR a night is charged, or no booking is made.
-    // P12c: the card company records it under the saga's charge id c-R101.
+    /**
+     * ---- P12b: a deposit with every booking
+     * P12b: 120 EUR a night is charged, or no booking is made.
+     * P12c: the card company records it under the saga's charge id c-R101.
+     */
     @Test
     void a_booking_takes_the_deposit() throws Exception {
         InMemoryCardCompany card = new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES);
         MockMvc app = newApp(new InMemoryReservationStore(), card);
-        // R7, 12-14 November: two nights.
+        /* R7, 12-14 November: two nights. */
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA))
             .andExpect(status().isCreated());
         assertEquals(Map.of("c-R101", new InMemoryCardCompany.Decision("charge", BigDecimal.valueOf(240))), card.charges());
         assertEquals(BigDecimal.valueOf(260), card.balances().get("maya@example.com"), "500 - 240");
     }
 
-    // P12c: the hold is written before the decline, so R101 exists as Cancelled with its room released.
+    /** P12c: the hold is written before the decline, so R101 exists as Cancelled with its room released. */
     @Test
     void a_declined_deposit_books_nothing() throws Exception {
         InMemoryReservationStore store = new InMemoryReservationStore();
         InMemoryCardCompany card = new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES);
         MockMvc app = newApp(store, card);
-        // Ali's balance is 100 EUR; two nights cost 240.
+        /* Ali's balance is 100 EUR; two nights cost 240. */
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON)
                 .content(MAYA.replace("\"guestName\":\"Maya\",\"guestEmail\":\"maya@example.com\"",
                     "\"guestName\":\"Ali\",\"guestEmail\":\"ali@example.com\"")))
@@ -524,9 +538,9 @@ class ApiTests {
         assertEquals(BigDecimal.valueOf(100), card.balances().get("ali@example.com"), "and no money was taken");
     }
 
-    // ---- P12c: the saga's answers
+    /* ---- P12c: the saga's answers */
 
-    // Simulates the app dying after the charge.
+    /** Simulates the app dying after the charge. */
     static class CrashForTest extends RuntimeException {
         CrashForTest(String chargeRequest) {
             super(chargeRequest);
@@ -538,7 +552,7 @@ class ApiTests {
         MockMvc app = newApp(new InMemoryReservationStore(), chargeRequest -> {
             throw new CrashForTest(chargeRequest);
         });
-        // MockMvc rethrows the endpoint's exception instead of answering 500.
+        /* MockMvc rethrows the endpoint's exception instead of answering 500. */
         ServletException crashed = assertThrows(ServletException.class, () -> app.perform(booking("k-7f3a", MAYA)));
         assertInstanceOf(CrashForTest.class, crashed.getCause());
 
@@ -548,7 +562,7 @@ class ApiTests {
             .andExpect(header().string("Retry-After", "1"));
     }
 
-    // P07 Step 5: cursor paging - limit cuts the page, next names the cursor, after continues from it.
+    /** P07 Step 5: cursor paging - limit cuts the page, next names the cursor, after continues from it. */
     @Test
     void a_search_pages_with_limit_and_after() throws Exception {
         MockMvc app = newApp();
@@ -561,9 +575,9 @@ class ApiTests {
         app.perform(get(SEARCH + "&limit=0")).andExpect(status().isBadRequest());
     }
 
-    // ---- P12c Step 5: the special request
+    /* ---- P12c Step 5: the special request */
 
-    // PUT of R101's special request, with basedOn given as version JSON.
+    /** PUT of R101's special request, with basedOn given as version JSON. */
     static MockHttpServletRequestBuilder editRequest(String text, String basedOn) {
         return put("/reservations/R101/special-request").contentType(MediaType.APPLICATION_JSON)
             .content("{\"specialRequest\":\"" + text + "\",\"basedOn\":" + basedOn + "}");
@@ -584,7 +598,7 @@ class ApiTests {
         MockMvc app = newApp();
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
         app.perform(editRequest("late checkout", "{}"));
-        // Based on the version read before the late checkout was saved.
+        /* Based on the version read before the late checkout was saved. */
         app.perform(editRequest("early check-in", "{}"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.title").value("VersionStale"));
@@ -595,8 +609,8 @@ class ApiTests {
         InMemoryReservationStore store = new InMemoryReservationStore();
         MockMvc app = newApp(store);
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
-        app.perform(editRequest("late checkout", "{}")); // machine A: now {"A": 1}
-        // Machine B (an offline tablet) never saw A's edit.
+        app.perform(editRequest("late checkout", "{}")); /* machine A: now {"A": 1} */
+        /* Machine B (an offline tablet) never saw A's edit. */
         app.perform(editRequest("extra bed", "{\"B\":1}"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.title").value("EditClash"));

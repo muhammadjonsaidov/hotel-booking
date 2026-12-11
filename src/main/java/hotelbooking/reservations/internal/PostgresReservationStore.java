@@ -23,10 +23,12 @@ import tools.jackson.databind.json.JsonMapper;
 
 import org.hibernate.Session;
 
-// PostgreSQL-backed store. Main creates one per request as a unit of work: it tracks the reservations it
-// hands out, and saveChanges writes their changes.
+/**
+ * PostgreSQL-backed store. Main creates one per request as a unit of work: it tracks the reservations it
+ * hands out, and saveChanges writes their changes.
+ */
 public class PostgresReservationStore implements ReservationStore {
-    // P12c Step 5: the version column holds a JSON object of counters: {"A": 1, "B": 1}.
+    /** P12c Step 5: the version column holds a JSON object of counters: {"A": 1, "B": 1}. */
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final TypeReference<Map<String, Integer>> VERSION = new TypeReference<>() {};
 
@@ -49,34 +51,42 @@ public class PostgresReservationStore implements ReservationStore {
         return countConfirmed(room, stay) > 0;
     }
 
-    // The exclusion constraint in db/init.sql and SQLSTATE exclusion_violation; only this exact violation
-    // counts as an overlap refusal.
+    /**
+     * The exclusion constraint in db/init.sql and SQLSTATE exclusion_violation; only this exact violation
+     * counts as an overlap refusal.
+     */
     private static final String NO_OVERLAP_CONSTRAINT = "reservations_no_overlap";
     private static final String EXCLUSION_VIOLATION = "23P01";
 
-    // Set when the constraint refused a save; Main.java then rolls the request back.
+    /** Set when the constraint refused a save; Main.java then rolls the request back. */
     private boolean refused;
 
-    // True when the booking rule refused this request's INSERT, so the transaction must roll back, not commit.
+    /** True when the booking rule refused this request's INSERT, so the transaction must roll back, not commit. */
     public boolean wasRefused() {
         return refused;
     }
 
-    // nextval never returns the same number twice and neither waits for nor rolls back with the calling
-    // transaction, so concurrent requests always get distinct ids.
+    /**
+     * nextval never returns the same number twice and neither waits for nor rolls back with the calling
+     * transaction, so concurrent requests always get distinct ids.
+     */
     @Override
     public String nextReservationId() {
         Number next = (Number) db.createNativeQuery("SELECT nextval('reservation_ids')").getSingleResult();
         return "R" + next.longValue();
     }
 
-    // SQLSTATE deadlock_detected. Concurrent overlapping INSERTs can deadlock inside the exclusion constraint
-    // and PostgreSQL cancels one; retrying it once is safe and yields the real answer.
+    /**
+     * SQLSTATE deadlock_detected. Concurrent overlapping INSERTs can deadlock inside the exclusion constraint
+     * and PostgreSQL cancels one; retrying it once is safe and yields the real answer.
+     */
     private static final String DEADLOCK = "40P01";
 
-    // P11: plain JDBC INSERT on the request transaction's connection, inside a savepoint. A refused INSERT must
-    // not poison the transaction holding the claimed key: rolling back to the savepoint undoes only this
-    // statement, so the request can still release its key and answer (a failed JPA flush would not allow that).
+    /**
+     * P11: plain JDBC INSERT on the request transaction's connection, inside a savepoint. A refused INSERT must
+     * not poison the transaction holding the claimed key: rolling back to the savepoint undoes only this
+     * statement, so the request can still release its key and answer (a failed JPA flush would not allow that).
+     */
     @Override
     public void save(Reservation reservation) {
         boolean overlap = db.unwrap(Session.class).doReturningWork(connection -> {
@@ -92,19 +102,19 @@ public class PostgresReservationStore implements ReservationStore {
                     insert.setObject(5, reservation.stay().checkIn());
                     insert.setObject(6, reservation.stay().checkOut());
                     insert.setString(7, reservation.status().text());
-                    insert.executeUpdate(); // INSERT now: the constraint answers here, not at the end of the request
+                    insert.executeUpdate(); /* INSERT now: the constraint answers here, not at the end of the request */
                     connection.releaseSavepoint(savepoint);
                     return false;
                 } catch (SQLException failure) {
-                    connection.rollback(savepoint); // undo only this statement; the transaction stays usable
+                    connection.rollback(savepoint); /* undo only this statement; the transaction stays usable */
                     if (isOverlapRefusal(failure)) return true;
-                    if (DEADLOCK.equals(failure.getSQLState()) && attempt == 1) continue; // retry once only
-                    throw failure; // duplicate id or other fault, not a double booking
+                    if (DEADLOCK.equals(failure.getSQLState()) && attempt == 1) continue; /* retry once only */
+                    throw failure; /* duplicate id or other fault, not a double booking */
                 }
             }
         });
         if (overlap) {
-            // Mark the refusal so the unit of work rolls back instead of committing.
+            /* Mark the refusal so the unit of work rolls back instead of committing. */
             refused = true;
             throw new OverlapRejectedException(
                     reservation.room().number() + " already has a reservation holding these nights.");
@@ -116,7 +126,7 @@ public class PostgresReservationStore implements ReservationStore {
                 && String.valueOf(failure.getMessage()).contains(NO_OVERLAP_CONSTRAINT);
     }
 
-    // Returns null when no reservation has that id.
+    /** Returns null when no reservation has that id. */
     @Override
     public Reservation find(String id) {
         ReservationRow row = db.find(ReservationRow.class, id);
@@ -129,7 +139,9 @@ public class PostgresReservationStore implements ReservationStore {
         return reservation;
     }
 
-    // P12c: reservations holding this room (Pending, the semantic lock, or Confirmed) that share a night with the stay.
+    /**
+     * P12c: reservations holding this room (Pending, the semantic lock, or Confirmed) that share a night with the stay.
+     */
     @Override
     public int countConfirmed(Room room, DateRange stay) {
         return db.createQuery("""
@@ -141,13 +153,13 @@ public class PostgresReservationStore implements ReservationStore {
             .getSingleResult().intValue();
     }
 
-    // End of request: copy each loaded reservation's status to its row; JPA writes what changed.
+    /** End of request: copy each loaded reservation's status to its row; JPA writes what changed. */
     public void saveChanges() {
         loaded.forEach((row, reservation) -> row.status = reservation.status().text());
         db.flush();
     }
 
-    // P12c Step 5: FOR UPDATE serialises concurrent edits, so each is compared with the latest version.
+    /** P12c Step 5: FOR UPDATE serialises concurrent edits, so each is compared with the latest version. */
     @Override
     public SpecialRequestState lockSpecialRequest(String id) {
         return db.unwrap(Session.class).doReturningWork(connection -> {
@@ -169,7 +181,7 @@ public class PostgresReservationStore implements ReservationStore {
             text, JSON.writeValueAsString(version), id);
     }
 
-    // ON CONFLICT DO NOTHING: the same clash sent twice is recorded once.
+    /** ON CONFLICT DO NOTHING: the same clash sent twice is recorded once. */
     @Override
     public void keepClash(String id, SpecialRequestState kept, String otherText, Map<String, Integer> otherVersion) {
         update("""
@@ -178,7 +190,7 @@ public class PostgresReservationStore implements ReservationStore {
             id, kept.text(), JSON.writeValueAsString(kept.version()), otherText, JSON.writeValueAsString(otherVersion));
     }
 
-    // One statement on the transaction's connection, in plain JDBC like save.
+    /** One statement on the transaction's connection, in plain JDBC like save. */
     private void update(String sql, String... values) {
         db.unwrap(Session.class).doWork(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(sql)) {

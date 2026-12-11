@@ -13,21 +13,27 @@ import java.time.Duration;
 
 import org.hibernate.Session;
 
-// Idempotency keys in PostgreSQL, on the connection holding the request's transaction, so the key and the
-// booking commit together. Plain JDBC, not JPA: a failed JPA statement marks the transaction rollback-only,
-// but a retry is detected by a failing INSERT and its 201 must still commit.
+/**
+ * Idempotency keys in PostgreSQL, on the connection holding the request's transaction, so the key and the
+ * booking commit together. Plain JDBC, not JPA: a failed JPA statement marks the transaction rollback-only,
+ * but a retry is detected by a failing INSERT and its 201 must still commit.
+ */
 public class PostgresIdempotencyStore implements IdempotencyStore {
-    // SQLSTATE unique_violation: the key already exists, so this request is a retry.
+    /** SQLSTATE unique_violation: the key already exists, so this request is a retry. */
     private static final String UNIQUE_VIOLATION = "23505";
 
-    // ADR-005: keys are kept 24 hours, well beyond any client's retry window; deleting them sooner would
-    // turn a late retry into a new booking.
+    /**
+     * ADR-005: keys are kept 24 hours, well beyond any client's retry window; deleting them sooner would
+     * turn a late retry into a new booking.
+     */
     public static final Duration KEEP_KEYS = Duration.ofHours(24);
 
     private final EntityManager db;
 
-    // Cleanup job: deletes keys older than keep and returns the count. Must run in a transaction
-    // (Main runs it at start-up, then hourly).
+    /**
+     * Cleanup job: deletes keys older than keep and returns the count. Must run in a transaction
+     * (Main runs it at start-up, then hourly).
+     */
     public static int deleteExpired(EntityManager db, Duration keep) {
         return db.createNativeQuery("DELETE FROM idempotency_keys WHERE created_at < now() - make_interval(secs => ?1)")
             .setParameter(1, (double) keep.toSeconds())
@@ -41,17 +47,19 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
     @Override
     public KeyClaim claim(String key, String requestHash) {
         return db.unwrap(Session.class).doReturningWork(connection -> {
-            // Savepoint so a refused INSERT rolls back only this statement; otherwise PostgreSQL aborts the
-            // request's whole transaction and the SELECT below cannot run.
+            /*
+             * Savepoint so a refused INSERT rolls back only this statement; otherwise PostgreSQL aborts the
+             * request's whole transaction and the SELECT below cannot run.
+             */
             Savepoint savepoint = connection.setSavepoint("claim_key");
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO idempotency_keys (key, request_hash) VALUES (?, ?)")) {
                 insert.setString(1, key);
                 insert.setString(2, requestHash);
-                insert.executeUpdate(); // INSERT now: the primary key answers here
+                insert.executeUpdate(); /* INSERT now: the primary key answers here */
             } catch (SQLException failure) {
                 if (!UNIQUE_VIOLATION.equals(failure.getSQLState())) {
-                    throw failure; // any other failure is a real fault, not a retry
+                    throw failure; /* any other failure is a real fault, not a retry */
                 }
                 connection.rollback(savepoint);
                 return stored(connection, key);
@@ -61,7 +69,7 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
         });
     }
 
-    // The hash and the reservation the first request stored under this key.
+    /** The hash and the reservation the first request stored under this key. */
     private static KeyClaim stored(Connection connection, String key) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
                 "SELECT request_hash, reservation_id FROM idempotency_keys WHERE key = ?")) {

@@ -6,7 +6,7 @@ import jakarta.persistence.EntityManager;
 
 import java.util.List;
 
-// Reads the hotel's rooms from the rooms table. Only Main creates it.
+/** Reads the hotel's rooms from the rooms table. Only Main creates it. */
 public class PostgresRoomCatalog implements RoomCatalog {
     private final EntityManager db;
 

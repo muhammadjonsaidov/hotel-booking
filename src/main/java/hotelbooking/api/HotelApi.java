@@ -47,13 +47,17 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-// HTTP API mapping requests onto BookingService calls, plus GET /stats with search costs.
-// Uses only the modules' public contracts; Main chooses the store through the unit of work.
+/**
+ * HTTP API mapping requests onto BookingService calls, plus GET /stats with search costs.
+ * Uses only the modules' public contracts; Main chooses the store through the unit of work.
+ */
 @RestController
 public class HotelApi {
-    // Runs one request's work with a BookingService and the idempotency keys, then saves what changed.
-    // P11: both share one transaction, committed only on a 2xx answer.
-    // P12c Step 3: bookings run the saga (several transactions) instead; cancels still run here.
+    /**
+     * Runs one request's work with a BookingService and the idempotency keys, then saves what changed.
+     * P11: both share one transaction, committed only on a 2xx answer.
+     * P12c Step 3: bookings run the saga (several transactions) instead; cancels still run here.
+     */
     @FunctionalInterface
     public interface UnitOfWork {
         ResponseEntity<?> run(BiFunction<BookingService, IdempotencyStore, ResponseEntity<?>> work);
@@ -66,35 +70,37 @@ public class HotelApi {
     record RoomJson(String number, String type) {}
     record Availability(String checkIn, String checkOut, List<RoomJson> rooms, String next) {}
     record Booked(String id, String status, boolean notificationFailed) {}
-    // P12: one reservation, as shown on the guest's booking page.
-    // P12c Step 5: adds the special request (null = none) and its version, which an edit sends back as basedOn.
+    /**
+     * P12: one reservation, as shown on the guest's booking page.
+     * P12c Step 5: adds the special request (null = none) and its version, which an edit sends back as basedOn.
+     */
     record ReservationJson(String id, String room, String checkIn, String checkOut, String status,
                            String specialRequest, Map<String, Integer> version) {}
-    // P12c Step 5: the special request after an edit.
+    /** P12c Step 5: the special request after an edit. */
     record SpecialRequestJson(String id, String specialRequest, Map<String, Integer> version) {}
-    // P12c Step 5: a special-request edit body: the text and the version it is based on.
+    /** P12c Step 5: a special-request edit body: the text and the version it is based on. */
     record EditRequest(String text, Map<String, Integer> basedOn) {}
 
-    // Matches the column constraint: 1 to 200 characters, or null for none.
+    /** Matches the column constraint: 1 to 200 characters, or null for none. */
     static final int SPECIAL_REQUEST_LIMIT = 200;
     static final String EDIT_DETAIL = "The body must be JSON with specialRequest (1 to 200 characters, or null) and basedOn, "
         + "the version you read: an object of whole numbers, 0 or more, such as {\"A\":1}.";
 
-    // P12: which database answered a read (primary or replica); absent when Redis answered a search.
+    /** P12: which database answered a read (primary or replica); absent when Redis answered a search. */
     public static final String READ_FROM_HEADER = "Hotel-Read-From";
-    // Problem details (RFC 9457): every error has the same three keys.
+    /** Problem details (RFC 9457): every error has the same three keys. */
     record Problem(String title, int status, String detail) {}
 
     private final List<Room> rooms;
-    // P12c Step 3: POST /reservations runs the booking saga (hold, charge, confirm).
+    /** P12c Step 3: POST /reservations runs the booking saga (hold, charge, confirm). */
     private final BookingSaga saga;
     private final UnitOfWork unitOfWork;
-    // P12: reads that tolerate replica lag run here, beside the unit of work rather than through it.
+    /** P12: reads that tolerate replica lag run here, beside the unit of work rather than through it. */
     private final ReadWork reads;
     private final ReadYourWrites ownWrites;
     private final Stats stats;
     private final AvailabilityCache cache;
-    // P10: notification queue whose counters GET /stats also reports; null when absent.
+    /** P10: notification queue whose counters GET /stats also reports; null when absent. */
     private final CountingNotificationSender notifications;
 
     public HotelApi(List<Room> rooms, BookingSaga saga, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
@@ -114,12 +120,12 @@ public class HotelApi {
         this.notifications = notifications;
     }
 
-    // P12 fix: record a just-committed write in the cache for as long as a replica may lack it.
+    /** P12 fix: record a just-committed write in the cache for as long as a replica may lack it. */
     private void noteWrite() {
         cache.recordWrite(ownWrites.nowMs(), (int) Math.max(1, ownWrites.window().toSeconds()));
     }
 
-    // P12: a read's result, with the answering database in Hotel-Read-From.
+    /** P12: a read's result, with the answering database in Hotel-Read-From. */
     static ResponseEntity<?> answered(HttpServletResponse response, ReadAnswer answer) {
         response.setHeader(READ_FROM_HEADER, answer.from() == ReadFrom.PRIMARY ? "primary" : "replica");
         return answer.result();
@@ -129,7 +135,7 @@ public class HotelApi {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(new Problem(title, status, detail));
     }
 
-    // A strict yyyy-MM-dd date such as 2026-11-12, otherwise null.
+    /** A strict yyyy-MM-dd date such as 2026-11-12, otherwise null. */
     static LocalDate parseDate(Object text) {
         if (!(text instanceof String date) || !date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) return null;
         try {
@@ -139,17 +145,19 @@ public class HotelApi {
         }
     }
 
-    // Maps the saga's answer to an HTTP status code and a JSON body (L04).
+    /** Maps the saga's answer to an HTTP status code and a JSON body (L04). */
     static ResponseEntity<?> toHttp(SagaAnswer answer) {
         if (answer.outcome() == Outcome.BOOKED) {
-            // The confirmation is an outbox row in the booking's commit, so it cannot fail separately.
+            /* The confirmation is an outbox row in the booking's commit, so it cannot fail separately. */
             return ResponseEntity.status(201).body(new Booked(answer.reservationId(), "Confirmed", false));
         }
         if (answer.outcome() == Outcome.DEPOSIT_DECLINED) {
             return problem(402, "DepositDeclined", "The card company declined the deposit for this stay. Nothing was taken.");
         }
-        // P12c: a charge followed by a refund is not "nothing was taken", so it does not reuse P12b's
-        // 409 Unavailable or 503 NotBooked; it gets its own titles and the old ones keep their meaning.
+        /*
+         * P12c: a charge followed by a refund is not "nothing was taken", so it does not reuse P12b's
+         * 409 Unavailable or 503 NotBooked; it gets its own titles and the old ones keep their meaning.
+         */
         if (answer.outcome() == Outcome.ROOM_WITHDRAWN) {
             return problem(409, "RoomWithdrawn", "The room went out of service before the booking could be confirmed. "
                 + "Any deposit taken is being refunded.");
@@ -195,7 +203,7 @@ public class HotelApi {
         }
 
         stats.searches.incrementAndGet();
-        // Cache-aside (L04): Redis first; on a miss query PostgreSQL and store a copy.
+        /* Cache-aside (L04): Redis first; on a miss query PostgreSQL and store a copy. */
         String key = cache.key(checkIn, checkOut);
         String cached = cache.get(key);
         if (cached != null) {
@@ -204,22 +212,24 @@ public class HotelApi {
             return toPage(rooms.stream().filter(room -> numbers.contains(room.number())).toList(), checkIn, checkOut, size, after);
         }
         stats.cacheMisses.incrementAndGet();
-        // P12: a cache miss reads the replica, except for a guest with a recent write, who reads the primary.
+        /* P12: a cache miss reads the replica, except for a guest with a recent write, who reads the primary. */
         List<String> freeNumbers = new ArrayList<>();
         ReadAnswer answer = reads.run(ownWrites.choose(request), service -> {
             List<Room> free = service.findFreeRooms(stay);
             free.stream().map(Room::number).sorted().forEach(freeNumbers::add);
             return toPage(free, checkIn, checkOut, size, after);
         });
-        // P12 fix: the shared Redis copy lives 30 s, so it may be slightly stale but no more. A replica answer
-        // within the window of the last booking or cancel may miss it: return it but do not cache it.
+        /*
+         * P12 fix: the shared Redis copy lives 30 s, so it may be slightly stale but no more. A replica answer
+         * within the window of the last booking or cancel may miss it: return it but do not cache it.
+         */
         if (answer.from() == ReadFrom.PRIMARY || !ownWrites.withinWindow(cache.lastWriteMs())) {
             cache.set(key, String.join(",", freeNumbers));
         }
         return answered(response, answer);
     }
 
-    // Cursor pagination (L04): free rooms after the client's last-seen room number, in text order.
+    /** Cursor pagination (L04): free rooms after the client's last-seen room number, in text order. */
     static ResponseEntity<?> toPage(List<Room> free, String checkIn, String checkOut, String size, String after) {
         List<Room> rest = free.stream().filter(room -> room.number().compareTo(after) > 0)
             .sorted(Comparator.comparing(Room::number)).toList();
@@ -228,8 +238,10 @@ public class HotelApi {
         return ResponseEntity.ok(new Availability(checkIn, checkOut, page.stream().map(room -> new RoomJson(room.number(), room.type())).toList(), next));
     }
 
-    // P11: MD5 of guestName|guestEmail|room|checkIn|checkOut. Excludes anything that varies between attempts
-    // (time, attempt number), so a genuine retry hashes the same as the first attempt.
+    /**
+     * P11: MD5 of guestName|guestEmail|room|checkIn|checkOut. Excludes anything that varies between attempts
+     * (time, attempt number), so a genuine retry hashes the same as the first attempt.
+     */
     static String requestHash(Map<String, Object> body) {
         String text = FIELDS.stream().map(field -> (String) body.get(field)).collect(Collectors.joining("|"));
         try {
@@ -254,22 +266,26 @@ public class HotelApi {
 
         Guest guest = new Guest((String) body.get("guestName"), (String) body.get("guestEmail"));
         DateRange stay = new DateRange(start, end);
-        // P12c Step 3: saga - hold, charge, confirm - each step its own commit. The P11 key is claimed in the
-        // hold's transaction with the Pending reservation and its run: a retry gets the first attempt's answer,
-        // or 409 BookingInProgress while running; a key whose booking failed is freed for a fresh attempt.
+        /*
+         * P12c Step 3: saga - hold, charge, confirm - each step its own commit. The P11 key is claimed in the
+         * hold's transaction with the Pending reservation and its run: a retry gets the first attempt's answer,
+         * or 409 BookingInProgress while running; a key whose booking failed is freed for a fresh attempt.
+         */
         ResponseEntity<?> answer = toHttp(key == null
             ? saga.book(guest, room, stay)
             : saga.book(guest, room, stay, key, requestHash(body)));
         if (answer.getStatusCode().value() == 201) {
             noteWrite();
-            cache.invalidate();             // after the unit of work: the booking is committed in PostgreSQL
-            ownWrites.remember(response);   // P12: this client's next reads go to the primary for the window
+            cache.invalidate();             /* after the unit of work: the booking is committed in PostgreSQL */
+            ownWrites.remember(response);   /* P12: this client's next reads go to the primary for the window */
         }
         return answer;
     }
 
-    // P12: one reservation (the guest's booking page). Reads the replica, except for a guest with a recent
-    // write, who reads the primary, which is guaranteed to have the booking.
+    /**
+     * P12: one reservation (the guest's booking page). Reads the replica, except for a guest with a recent
+     * write, who reads the primary, which is guaranteed to have the booking.
+     */
     @GetMapping("/reservations/{id}")
     public ResponseEntity<?> findReservation(@PathVariable String id, HttpServletRequest request, HttpServletResponse response) {
         return answered(response, reads.run(ownWrites.choose(request), service -> {
@@ -288,18 +304,18 @@ public class HotelApi {
             : problem(404, "NotFound", "There is no confirmed reservation " + id + "."));
         if (answer.getStatusCode().value() == 204) {
             noteWrite();
-            cache.invalidate();             // after the unit of work: the cancel is committed in PostgreSQL
-            ownWrites.remember(response);   // P12: a cancel is a write too
+            cache.invalidate();             /* after the unit of work: the cancel is committed in PostgreSQL */
+            ownWrites.remember(response);   /* P12: a cancel is a write too */
         }
         return answer;
     }
 
-    // P12c Step 5: a 409 EditClash stores both edits in the clashes table, so its transaction must commit.
+    /** P12c Step 5: a 409 EditClash stores both edits in the clashes table, so its transaction must commit. */
     public static boolean isClash(ResponseEntity<?> answer) {
         return answer.getBody() instanceof Problem problem && problem.title().equals("EditClash");
     }
 
-    // P12c Step 5: maps the result of one special-request edit to HTTP.
+    /** P12c Step 5: maps the result of one special-request edit to HTTP. */
     static ResponseEntity<?> editToHttp(SpecialRequestEdit edit, String reservationId) {
         return switch (edit.outcome()) {
             case APPLIED -> ResponseEntity.ok(new SpecialRequestJson(reservationId, edit.text(), edit.version()));
@@ -312,12 +328,14 @@ public class HotelApi {
         };
     }
 
-    // Parses the special request and its basedOn version, or returns null for a malformed body.
+    /** Parses the special request and its basedOn version, or returns null for a malformed body. */
     static EditRequest parseEdit(Map<String, Object> body) {
         if (body == null || !body.containsKey("specialRequest") || !body.containsKey("basedOn")) return null;
         Object text = body.get("specialRequest");
-        // null is the only "none"; empty text is rejected rather than stored as a second "none".
-        // Length counts code points, as the database does, so a supplementary character counts once.
+        /*
+         * null is the only "none"; empty text is rejected rather than stored as a second "none".
+         * Length counts code points, as the database does, so a supplementary character counts once.
+         */
         if (text != null && (!(text instanceof String request) || request.isEmpty()
                 || request.codePointCount(0, request.length()) > SPECIAL_REQUEST_LIMIT)) {
             return null;
@@ -325,15 +343,17 @@ public class HotelApi {
         if (!(body.get("basedOn") instanceof Map<?, ?> basedOn)) return null;
         Map<String, Integer> version = new TreeMap<>();
         for (Map.Entry<?, ?> counter : basedOn.entrySet()) {
-            // Counters are non-negative int32. Jackson maps larger numbers to Long and decimals to Double,
-            // so both fail the Integer check.
+            /*
+             * Counters are non-negative int32. Jackson maps larger numbers to Long and decimals to Double,
+             * so both fail the Integer check.
+             */
             if (!(counter.getValue() instanceof Integer count) || count < 0) return null;
             version.put(String.valueOf(counter.getKey()), count);
         }
         return new EditRequest((String) text, version);
     }
 
-    // P12c Step 5: updates the guest's special request against the version it was based on.
+    /** P12c Step 5: updates the guest's special request against the version it was based on. */
     @PutMapping("/reservations/{id}/special-request")
     public ResponseEntity<?> updateSpecialRequest(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body,
                                                   HttpServletResponse response) {
@@ -343,12 +363,12 @@ public class HotelApi {
             editToHttp(service.editSpecialRequest(id, edit.text(), edit.basedOn()), id));
         if (answer.getStatusCode().value() == 200) {
             noteWrite();
-            ownWrites.remember(response); // P12: the next read must show the new version, not the replica's old one
+            ownWrites.remember(response); /* P12: the next read must show the new version, not the replica's old one */
         }
         return answer;
     }
 
-    // A non-JSON body never reaches an endpoint, so the error detail is chosen here by path.
+    /** A non-JSON body never reaches an endpoint, so the error detail is chosen here by path. */
     @ExceptionHandler({HttpMessageNotReadableException.class, HttpMediaTypeNotSupportedException.class})
     public ResponseEntity<?> notJson(HttpServletRequest request) {
         return problem(400, "InvalidRequest", request.getRequestURI().endsWith("/special-request") ? EDIT_DETAIL : BODY_DETAIL);

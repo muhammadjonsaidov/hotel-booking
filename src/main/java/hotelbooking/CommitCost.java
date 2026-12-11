@@ -12,14 +12,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-// P12b Step 4: times one hotel row + one payments row, 200 times each as two plain commits and as two-phase
-// commit, on scratch tables only (dropped afterwards). The ways alternate so drift hits both; 20 warm-up rounds
-// are discarded. An app mode (--commit-cost), not a tools/ script, because the jar has the PostgreSQL driver.
+/**
+ * P12b Step 4: times one hotel row + one payments row, 200 times each as two plain commits and as two-phase
+ * commit, on scratch tables only (dropped afterwards). The ways alternate so drift hits both; 20 warm-up rounds
+ * are discarded. An app mode (--commit-cost), not a tools/ script, because the jar has the PostgreSQL driver.
+ */
 final class CommitCost {
     static final int ROUNDS = 200;
     static final int WARM_UP = 20;
 
-    // One commit strategy, given both connections and the job number.
+    /** One commit strategy, given both connections and the job number. */
     @FunctionalInterface
     interface Way {
         void run(Connection hotel, Connection payments, int job) throws SQLException;
@@ -29,7 +31,7 @@ final class CommitCost {
     }
 
     static Connection connect(String portVariable, String defaultPort, String database) throws SQLException {
-        // Autocommit: BEGIN and COMMIT are sent as written, so only the SQL below is timed, nothing the driver adds.
+        /* Autocommit: BEGIN and COMMIT are sent as written, so only the SQL below is timed, nothing the driver adds. */
         return DriverManager.getConnection("jdbc:postgresql://localhost:"
             + System.getenv().getOrDefault(portVariable, defaultPort) + "/" + database, "hotel", "hotel");
     }
@@ -55,7 +57,7 @@ final class CommitCost {
         execute(payments, "COMMIT PREPARED 'cost-payment-" + job + "'");
     }
 
-    // Executes one statement, binding the job number when it has a parameter.
+    /** Executes one statement, binding the job number when it has a parameter. */
     static void execute(Connection connection, String sql, int... parameters) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             for (int index = 0; index < parameters.length; index++) {
@@ -65,8 +67,10 @@ final class CommitCost {
         }
     }
 
-    // An interrupted run can leave prepared transactions that lock their tables and block DROP TABLE forever;
-    // roll them back.
+    /**
+     * An interrupted run can leave prepared transactions that lock their tables and block DROP TABLE forever;
+     * roll them back.
+     */
     static void forgetOldRuns(Connection connection) throws SQLException {
         List<String> gids = new ArrayList<>();
         try (Statement select = connection.createStatement();
@@ -76,7 +80,7 @@ final class CommitCost {
         for (String gid : gids) execute(connection, "ROLLBACK PREPARED '" + gid + "'");
     }
 
-    // Median and 95th percentile (the time 190 of 200 jobs stayed under).
+    /** Median and 95th percentile (the time 190 of 200 jobs stayed under). */
     static double[] summary(List<Double> milliseconds) {
         List<Double> ordered = milliseconds.stream().sorted().toList();
         int middle = ordered.size() / 2;
@@ -118,7 +122,7 @@ final class CommitCost {
             for (Map.Entry<String, List<Double>> timing : timings.entrySet()) {
                 double[] medianAndSlow = summary(timing.getValue());
                 medians.put(timing.getKey(), medianAndSlow[0]);
-                // Locale.ROOT: always a decimal point, regardless of system locale.
+                /* Locale.ROOT: always a decimal point, regardless of system locale. */
                 System.out.println(String.format(Locale.ROOT, "  %-20s median %.1f ms   95th percentile %.1f ms",
                     timing.getKey(), medianAndSlow[0], medianAndSlow[1]));
             }

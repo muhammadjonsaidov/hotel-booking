@@ -1,13 +1,15 @@
-// Sends 30 bookings back to back, then prints GET /stats. Usage: java tools/Burst.java
-// Each is a distinct room/night (R7, R8; 1-15 Dec), so none violates P09's exclusion constraint, and every
-// guest can cover the 120 deposit (db/payments.sql).
-// P12c: measures the saga (hold, charge, confirm). Confirmations go via the outbox, so HOTEL_EMAIL_SECONDS does
-// not slow bookings and /stats notification counters stay 0; unsent outbox rows drain to 0 once the relay catches up.
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 
+/**
+ * Sends 30 bookings back to back, then prints GET /stats. Usage: java tools/Burst.java
+ * Each is a distinct room/night (R7, R8; 1-15 Dec), so none violates P09's exclusion constraint, and every
+ * guest can cover the 120 deposit (db/payments.sql).
+ * P12c: measures the saga (hold, charge, confirm). Confirmations go via the outbox, so HOTEL_EMAIL_SECONDS does
+ * not slow bookings and /stats notification counters stay 0; unsent outbox rows drain to 0 once the relay catches up.
+ */
 public class Burst {
     static final String BASE = "http://localhost:5080";
     static final int BURST = 30;

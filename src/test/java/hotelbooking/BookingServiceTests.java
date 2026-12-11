@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-// P12c Step 3: every booking goes through the saga (BookingServiceTestSupport), as it does in the app.
+/** P12c Step 3: every booking goes through the saga (BookingServiceTestSupport), as it does in the app. */
 public class BookingServiceTests {
     @Test
     public void maya_gets_R7_when_it_is_free() {

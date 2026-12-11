@@ -6,12 +6,12 @@ import hotelbooking.reservations.KeyClaim;
 import java.util.HashMap;
 import java.util.Map;
 
-// Map-backed idempotency keys for tests; the app uses PostgresIdempotencyStore.
+/** Map-backed idempotency keys for tests; the app uses PostgresIdempotencyStore. */
 public class InMemoryIdempotencyStore implements IdempotencyStore {
     private record Entry(String requestHash, String reservationId) {}
 
     private final Map<String, Entry> keys = new HashMap<>();
-    // Check-and-put under one lock stands in for the primary key: two concurrent claims cannot both succeed.
+    /** Check-and-put under one lock stands in for the primary key: two concurrent claims cannot both succeed. */
     private final Object gate = new Object();
 
     @Override
@@ -31,7 +31,7 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
         }
     }
 
-    // Refused booking: drop the key so a later attempt can retry (in PostgreSQL a rollback also does this).
+    /** Refused booking: drop the key so a later attempt can retry (in PostgreSQL a rollback also does this). */
     @Override
     public void release(String key) {
         synchronized (gate) {

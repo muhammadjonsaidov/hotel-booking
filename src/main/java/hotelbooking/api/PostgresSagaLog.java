@@ -12,8 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 import org.hibernate.Session;
 
-// P12c: saga_runs in the hotel database, via plain JDBC on the connection of the step's own transaction
-// (its EntityManager), like the Reservations stores.
+/**
+ * P12c: saga_runs in the hotel database, via plain JDBC on the connection of the step's own transaction
+ * (its EntityManager), like the Reservations stores.
+ */
 public class PostgresSagaLog implements SagaLog {
     private static final String COLUMNS = "reservation_id, state, guest_email, amount, charge_request, refund_request, outcome, note";
 

@@ -11,10 +11,12 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-// P10: moves confirmations off the request thread to background workers, behind the NotificationSender interface.
-// Bounded queue with offer(), never put(): a full queue rejects instead of blocking the booking. A rejected
-// confirmation does not fail the booking but is counted, so the loss stays visible.
-// Not wired since P12c Step 2: the transactional outbox replaced it (ADR-008).
+/**
+ * P10: moves confirmations off the request thread to background workers, behind the NotificationSender interface.
+ * Bounded queue with offer(), never put(): a full queue rejects instead of blocking the booking. A rejected
+ * confirmation does not fail the booking but is counted, so the loss stays visible.
+ * Not wired since P12c Step 2: the transactional outbox replaced it (ADR-008).
+ */
 public class QueuedNotificationSender implements CountingNotificationSender, AutoCloseable {
     private final NotificationSender sender;
     private final BlockingQueue<Confirmation> queue;
@@ -39,7 +41,7 @@ public class QueuedNotificationSender implements CountingNotificationSender, Aut
         }
     }
 
-    // Never blocks or throws, so the booking is never held up.
+    /** Never blocks or throws, so the booking is never held up. */
     @Override
     public void sendConfirmation(Confirmation confirmation) {
         if (queue.offer(confirmation)) {
@@ -54,14 +56,16 @@ public class QueuedNotificationSender implements CountingNotificationSender, Aut
         return new NotificationCounts(accepted.get(), rejected.get(), completed.get(), queue.size());
     }
 
-    // Drains the queue before stopping the workers, so a graceful shutdown leaves no email unsent.
+    /** Drains the queue before stopping the workers, so a graceful shutdown leaves no email unsent. */
     @Override
     public void close() {
         close(true);
     }
 
-    // drain empties the queue first; otherwise queued work is lost. A killed process loses the queue
-    // either way: see docs/measurements/queue-trace.md.
+    /**
+     * drain empties the queue first; otherwise queued work is lost. A killed process loses the queue
+     * either way: see docs/measurements/queue-trace.md.
+     */
     public void close(boolean drain) {
         try {
             if (drain) {
@@ -94,8 +98,10 @@ public class QueuedNotificationSender implements CountingNotificationSender, Aut
                 sender.sendConfirmation(confirmation);
                 completed.incrementAndGet();
             } catch (RuntimeException failure) {
-                // A failed send is lost but stays accepted and never completed, so
-                // accepted != completed + queued exposes the loss.
+                /*
+                 * A failed send is lost but stays accepted and never completed, so
+                 * accepted != completed + queued exposes the loss.
+                 */
             }
         }
     }
