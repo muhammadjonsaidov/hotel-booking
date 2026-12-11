@@ -170,6 +170,9 @@ sent its INSERT, which PostgreSQL refused with SQLSTATE 23P01 on reservations_no
 turned that into OverlapRejectedException, BookingService answered Unavailable, the unit of work rolled
 back, and the API answered 409. Nothing was written for Omar.
 
+
+**The guard table is gone.** Step 7 drops `room_booking_guard`: it was only ever created by hand in the running database for Steps 5 and 6, never in `db/init.sql`, so every database recreated from the script (`docker compose down -v`) is without it. Checked on 11 December 2026: `SELECT to_regclass('room_booking_guard')` returns NULL. The rule now lives in the constraint alone.
+
 ## The four repairs, and what each one cost
 
 | Repair | Did it stop the double booking? | What it cost, measured |
