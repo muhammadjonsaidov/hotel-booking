@@ -11,7 +11,7 @@ Guests search for free rooms, book a stay (paying a deposit), read their booking
 You need **JDK 25** and **Docker**. The Gradle wrapper is included; the first build downloads Gradle and the dependencies.
 
 ```sh
-./gradlew test                    # 49 checks, no Docker needed
+./gradlew test                    # 50 checks, no Docker needed
 docker compose up -d --wait       # PostgreSQL, its read replica, the card company's database, the Redis cache and the message broker
 ./gradlew bootRun                 # the web app on http://localhost:5080
 ```
@@ -209,21 +209,21 @@ SELECT request_id, kind, amount FROM charges ORDER BY request_id;               
 
 ## Tests
 
-`./gradlew test` runs 49 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+`./gradlew test` runs 50 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation - every booking through the saga |
 | `BookingNotificationTests` | 3 | Confirmation ids, a confirmation that cannot be written failing the booking, SMS |
 | `ArchitectureTests` | 3 | Module boundaries: Reservations uses no other module's internals; Rooms depends on no module; Payments and Notifications do not depend on Reservations |
-| `ApiTests` | 26 | The HTTP API through MockMvc, with in-memory stores (see below) |
+| `ApiTests` | 27 | The HTTP API through MockMvc, with in-memory stores (see below) |
 | `VersionTests` | 4 | Comparing two version vectors: the same, older, newer (and the version after it), and a clash when neither saw the other |
 | `SagaTests` | 5 | The saga on a hotel and card company in memory: a booking that goes well ends done with one charge; a declined deposit lets the room go and frees the key; a room taken out of service is refunded and let go; a refund the card refuses leaves the run stuck for a person; a run resumed after a crash charges the card once |
 | `OutboxTests` | 3 | The relay publishes before it marks; a relay killed before marking publishes the note again; a note handed over twice is emailed once |
 
 The `ApiTests`, grouped by concern:
 
-- **API basics (6):** search, booking and conflict, invalid dates, cancelling twice, a cache hit, and cache invalidation after a booking and a cancel.
+- **API basics (7):** search, cursor paging (`limit` and `after`), booking and conflict, invalid dates, cancelling twice, a cache hit, and cache invalidation after a booking and a cancel.
 - **Concurrency (2):** two simultaneous bookings leave one reservation, and the store refuses an overlapping save even without the pre-check.
 - **Email queue (3):** handing over a slow email is immediate, a burst larger than the queue is refused and counted, and a drained shutdown finishes everything it accepted.
 - **Safe retries (4):** the same key twice makes one booking with the same id, the same key on a different request answers 422, two keys make two bookings, and the retry helper stops at its deadline.
