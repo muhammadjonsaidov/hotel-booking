@@ -210,7 +210,7 @@ SELECT request_id, kind, amount FROM charges ORDER BY request_id;               
 
 ## Tests
 
-`./gradlew test` runs 50 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+`./gradlew test` runs 50 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`. GitHub Actions runs the same checks on every push and pull request (`.github/workflows/test.yml`) and keeps the report as an artifact.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
