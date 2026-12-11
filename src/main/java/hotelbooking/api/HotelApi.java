@@ -182,8 +182,9 @@ public class HotelApi {
             // the unit of work's one transaction, so the key and the booking are kept or lost together.
             KeyClaim claim = keys.claim(key, requestHash(body));
             if (!claim.claimed()) {
-                // The key was used before. Nothing answers a repeat yet: Step 4 does.
-                throw new IllegalStateException("Idempotency-Key " + key + " has already been used.");
+                // P11 Step 4: the key was used before, so this is a retry. Do not book: the work is
+                // not repeated, the answer is - the booking the first attempt made, in the same shape.
+                return ResponseEntity.status(201).body(new Booked(claim.storedReservationId(), "Confirmed", false));
             }
             BookingResult result = service.reserve(guest, room, stay);
             if (result.outcome().equals("Accepted")) keys.complete(key, result.reservationId());
