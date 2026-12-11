@@ -13,6 +13,7 @@ import hotelbooking.reservations.KeyClaim;
 import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.ReservationStatus;
 import hotelbooking.rooms.Room;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -138,7 +139,7 @@ public class HotelApi {
     @GetMapping("/rooms/availability")
     public ResponseEntity<?> findFreeRooms(@RequestParam(required = false) String checkIn, @RequestParam(required = false) String checkOut,
                                            @RequestParam(required = false) String limit, @RequestParam(defaultValue = "") String after,
-                                           HttpServletResponse response) {
+                                           HttpServletRequest request, HttpServletResponse response) {
         LocalDate start = parseDate(checkIn);
         LocalDate end = parseDate(checkOut);
         if (start == null || end == null) return problem(400, "InvalidDates", DATE_DETAIL);
@@ -159,8 +160,9 @@ public class HotelApi {
             return toPage(rooms.stream().filter(room -> numbers.contains(room.number())).toList(), checkIn, checkOut, size, after);
         }
         stats.cacheMisses.incrementAndGet();
-        // P12 Step 3: a search may be a moment old, so a cache miss reads the replica.
-        return answered(response, reads.run(ReadFrom.REPLICA, service -> {
+        // P12: a search may be a moment old, so a cache miss reads the replica - except for a guest
+        // who has just written, who reads the primary.
+        return answered(response, reads.run(ownWrites.choose(request), service -> {
             List<Room> free = service.findFreeRooms(stay);
             cache.set(key, free.stream().map(Room::number).sorted().collect(Collectors.joining(",")));
             return toPage(free, checkIn, checkOut, size, after);
@@ -189,7 +191,8 @@ public class HotelApi {
 
     @PostMapping("/reservations")
     public ResponseEntity<?> reserve(@RequestBody(required = false) Map<String, Object> body,
-                                     @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+                                     @RequestHeader(name = "Idempotency-Key", required = false) String key,
+                                     HttpServletResponse response) {
         if (body == null || !FIELDS.stream().allMatch(field -> body.get(field) instanceof String text && !text.isEmpty())) {
             return problem(400, "InvalidRequest", BODY_DETAIL);
         }
@@ -221,14 +224,18 @@ public class HotelApi {
             else keys.release(key); // refused: a later attempt with this key must be free to try again
             return toHttp(result);
         });
-        if (answer.getStatusCode().value() == 201) cache.invalidate(); // after the unit of work: the booking is saved in PostgreSQL
+        if (answer.getStatusCode().value() == 201) {
+            cache.invalidate();             // after the unit of work: the booking is saved in PostgreSQL
+            ownWrites.remember(response);   // P12: her next reads go to the primary for a while
+        }
         return answer;
     }
 
-    // P12: one reservation - the guest's booking page. Step 3 reads it from the replica every time.
+    // P12: one reservation - the guest's booking page. It reads the replica, except for a guest who
+    // has just written: she reads the primary, which certainly has her booking.
     @GetMapping("/reservations/{id}")
-    public ResponseEntity<?> findReservation(@PathVariable String id, HttpServletResponse response) {
-        return answered(response, reads.run(ReadFrom.REPLICA, service -> {
+    public ResponseEntity<?> findReservation(@PathVariable String id, HttpServletRequest request, HttpServletResponse response) {
+        return answered(response, reads.run(ownWrites.choose(request), service -> {
             Reservation found = service.findReservation(id);
             if (found == null) return problem(404, "NotFound", "There is no reservation " + id + ".");
             return ResponseEntity.ok(new ReservationJson(found.id(), found.room().number(),
@@ -238,11 +245,14 @@ public class HotelApi {
     }
 
     @DeleteMapping("/reservations/{id}")
-    public ResponseEntity<?> cancel(@PathVariable String id) {
+    public ResponseEntity<?> cancel(@PathVariable String id, HttpServletResponse response) {
         ResponseEntity<?> answer = unitOfWork.run((service, keys) -> service.cancel(id)
             ? ResponseEntity.noContent().build()
             : problem(404, "NotFound", "There is no confirmed reservation " + id + "."));
-        if (answer.getStatusCode().value() == 204) cache.invalidate(); // after the unit of work: the cancel is saved in PostgreSQL
+        if (answer.getStatusCode().value() == 204) {
+            cache.invalidate();             // after the unit of work: the cancel is saved in PostgreSQL
+            ownWrites.remember(response);   // P12: a cancel is a write too
+        }
         return answer;
     }
 

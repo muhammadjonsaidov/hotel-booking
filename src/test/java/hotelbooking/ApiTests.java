@@ -15,6 +15,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
@@ -108,6 +111,26 @@ class ApiTests {
             (wanted, work) -> new ReadAnswer(work.apply(wanted == ReadFrom.PRIMARY ? service : replica), wanted),
             new ReadYourWrites(clock, Duration.ofSeconds(5)),
             stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
+    }
+
+    // A clock the test moves by hand, for the read-your-writes window.
+    static class TestClock extends Clock {
+        Instant now = Instant.parse("2026-11-12T09:00:00Z");
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
     }
 
     // A GET that sends back the cookies an earlier answer set, the way a browser would. MockMvc
@@ -394,5 +417,30 @@ class ApiTests {
 
         assertEquals(200, page.getResponse().getStatus()); // in Step 3 this is 404: the replica does not have it yet
         assertEquals("primary", answeredBy(page));
+    }
+
+    @Test
+    void someone_who_has_not_written_reads_the_replica() throws Exception {
+        MockMvc app = newApp(new InMemoryReservationStore(), true, Clock.systemUTC());
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+
+        // No cookie: Omar, or Maya on her laptop. The replica answers, and it is truthfully behind.
+        MvcResult page = app.perform(get("/reservations/R101")).andReturn();
+
+        assertEquals(404, page.getResponse().getStatus());
+        assertEquals("replica", answeredBy(page));
+    }
+
+    @Test
+    void her_reads_go_back_to_the_replica_when_the_window_ends() throws Exception {
+        TestClock clock = new TestClock();
+        MockMvc app = newApp(new InMemoryReservationStore(), true, clock);
+        MvcResult booked = app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA)).andReturn();
+
+        clock.now = clock.now.plusMillis(4900);
+        assertEquals("primary", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
+
+        clock.now = clock.now.plusMillis(200); // 5.1 s after the booking: the window has ended
+        assertEquals("replica", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
     }
 }

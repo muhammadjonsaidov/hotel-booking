@@ -46,3 +46,5 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+# P12: curl's cookie jar (-c / -b), not part of the project
+docs/cookies.txt
