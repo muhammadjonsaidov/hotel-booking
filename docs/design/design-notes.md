@@ -263,3 +263,10 @@ The gaps P11 and P12 left open, fixed and checked against the real app:
 Left as the sheets decided: a retry answers `notificationFailed: false` and `Confirmed` from what is stored under the key rather than replaying the first answer byte for byte (ADR-005).
 
 # P12b design notes
+
+## Step 1: the payments database
+
+- A third PostgreSQL, `payments` on port 5434, holds the guests' money: `accounts` (Maya, Omar and Nora 500 EUR, Ali 100, and 30 accounts for `tools/Burst.java`'s guests) and `payments` (one deposit per reservation). It is not a copy of the hotel database; it commits on its own.
+- `max_prepared_transactions=10` on db, the replica and payments. The default 0 refuses every `PREPARE TRANSACTION`, and a replica allowing fewer than its primary stops replaying.
+- `decisions` in the hotel database is the coordinator's log: one row per booking that changed both databases, written before either is told to finish. Empty for now.
+- Recreated with `docker compose down -v` so both scripts ran. Checked: 10 on all three servers, the four accounts, 0 decisions, the replica streaming again, and 31 checks still green.
