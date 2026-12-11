@@ -316,3 +316,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - P12c starts from this folder, with both databases.
 
 # P12c design notes
+
+## Step 1: the confirmation that is never sent
+
+- Data reset first so the sheet's ids and balances hold: bookings, keys and decisions emptied, the id sequence back to R101, the payments deleted and the starting balances restored.
+- No code changed. With `HOTEL_EMAIL_SECONDS=10`, Maya's booking got 201 R101 and `/stats` showed the email accepted but not completed; `kill -9` on the app ran no shutdown hook. After a restart `/stats` was 0 everywhere, R101 Confirmed and Maya at 260.00 - and nothing anywhere knew an email was owed ([outbox-trace.md](../measurements/outbox-trace.md)).
+- P12b's email-after-commit fix does not cover this: it stops an email for a booking that was undone, not the loss of an email for a booking that was kept. Step 2's outbox keeps the fact in the booking's own transaction.
