@@ -77,6 +77,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 //                                  HOTEL_PAYMENTS_PORT moves the payments database off 5434 (P12b)
 // ./gradlew run --args="--demo" -> the P06 demo, with the data in lists
 // ./gradlew run --args="--race" -> two guests book the same room at the same moment
+// java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar --commit-cost -> P12b Step 4: what two-phase commit costs
 
 // Spring Boot starts the web server and connects to PostgreSQL (application.properties);
 // hotelApi below is the wiring that hands it the endpoints.
@@ -100,8 +101,9 @@ public class Main {
         throw new IllegalStateException("A read took a deposit for " + reservationId + ".");
     };
 
-    public static void main(String[] args) throws InterruptedException {
-        if (List.of(args).contains("--race")) runRace();
+    public static void main(String[] args) throws InterruptedException, SQLException {
+        if (List.of(args).contains("--commit-cost")) CommitCost.run();
+        else if (List.of(args).contains("--race")) runRace();
         else if (List.of(args).contains("--demo")) runDemo();
         else SpringApplication.run(Main.class, args);
     }
