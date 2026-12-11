@@ -44,7 +44,7 @@ public class InMemoryReservationStore implements ReservationStore {
         synchronized (gate) {
             if (rows.stream().anyMatch(row -> row.blocks(reservation.room(), reservation.stay()))) {
                 throw new OverlapRejectedException(
-                        reservation.room().number() + " already has a confirmed reservation for these nights.");
+                        reservation.room().number() + " already has a reservation holding these nights.");
             }
             rows.add(reservation);
         }

@@ -19,4 +19,8 @@ public interface IdempotencyStore {
     // try again. A rolled-back transaction would also undo the claim - this is the orderly case,
     // where nothing crashed and the server simply answered 409.
     void release(String key);
+
+    // P12c Step 3: the saga decided "not booked" for this reservation, so the key that made it is freed:
+    // a later attempt with the same key books afresh instead of being told the old refusal for ever.
+    void releaseFor(String reservationId);
 }

@@ -3,15 +3,14 @@ package hotelbooking.api;
 import hotelbooking.api.ReadYourWrites.ReadAnswer;
 import hotelbooking.api.ReadYourWrites.ReadFrom;
 import hotelbooking.api.ReadYourWrites.ReadWork;
+import hotelbooking.api.BookingSaga.Outcome;
+import hotelbooking.api.BookingSaga.SagaAnswer;
 import hotelbooking.notifications.CountingNotificationSender;
-import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.IdempotencyStore;
-import hotelbooking.reservations.KeyClaim;
 import hotelbooking.reservations.Reservation;
-import hotelbooking.reservations.ReservationStatus;
 import hotelbooking.rooms.Room;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -30,6 +29,7 @@ import java.util.Map;
 import java.util.HexFormat;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -51,6 +51,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class HotelApi {
     // Runs one request's work with a BookingService and the idempotency keys, then saves whatever
     // changed. P11: the real app runs both in one transaction and commits only a 2xx answer.
+    // P12c Step 3: a booking runs the saga instead (several transactions); a cancel still runs here.
     @FunctionalInterface
     public interface UnitOfWork {
         ResponseEntity<?> run(BiFunction<BookingService, IdempotencyStore, ResponseEntity<?>> work);
@@ -72,6 +73,8 @@ public class HotelApi {
     record Problem(String title, int status, String detail) {}
 
     private final List<Room> rooms;
+    // P12c Step 3: POST /reservations runs the booking saga - hold, charge, confirm.
+    private final BookingSaga saga;
     private final UnitOfWork unitOfWork;
     // P12: reads that may be a moment old go here, beside the unit of work rather than through it.
     private final ReadWork reads;
@@ -81,14 +84,15 @@ public class HotelApi {
     // P10: the notification queue, whose counters GET /stats also publishes; null when there is none.
     private final CountingNotificationSender notifications;
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+    public HotelApi(List<Room> rooms, BookingSaga saga, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
                     Stats stats, AvailabilityCache cache) {
-        this(rooms, unitOfWork, reads, ownWrites, stats, cache, null);
+        this(rooms, saga, unitOfWork, reads, ownWrites, stats, cache, null);
     }
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+    public HotelApi(List<Room> rooms, BookingSaga saga, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
                     Stats stats, AvailabilityCache cache, CountingNotificationSender notifications) {
         this.rooms = rooms;
+        this.saga = saga;
         this.unitOfWork = unitOfWork;
         this.reads = reads;
         this.ownWrites = ownWrites;
@@ -122,16 +126,34 @@ public class HotelApi {
         }
     }
 
-    // Turns a booking answer into an HTTP status code and a JSON body (L04).
-    static ResponseEntity<?> toHttp(BookingResult result) {
-        return switch (result.outcome()) {
-            case "Accepted" -> ResponseEntity.status(201).body(new Booked(result.reservationId(), "Confirmed", result.notificationFailed()));
-            case "Unavailable" -> problem(409, "Unavailable", "The room is booked for at least one night of this stay.");
-            // P12b: the deposit. Nothing is booked in either case, and the guest may try again.
-            case "DepositDeclined" -> problem(402, "DepositDeclined", "The deposit for this stay could not be taken.");
-            case "PaymentsUnavailable" -> problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.");
-            default -> problem(400, "InvalidDates", "checkOut must be after checkIn.");
-        };
+    // Turns the saga's answer into an HTTP status code and a JSON body (L04).
+    static ResponseEntity<?> toHttp(SagaAnswer answer) {
+        if (answer.outcome() == Outcome.BOOKED) {
+            // The confirmation is a row in the same commit as the booking (the outbox): it cannot fail apart.
+            return ResponseEntity.status(201).body(new Booked(answer.reservationId(), "Confirmed", false));
+        }
+        if (answer.outcome() == Outcome.DEPOSIT_DECLINED) {
+            return problem(402, "DepositDeclined", "The card company declined the deposit for this stay. Nothing was taken.");
+        }
+        // P12c: a charge followed by its refund is not "nothing was taken", so it is not P12b's 409
+        // Unavailable or 503 NotBooked: two titles of its own, and the old titles keep their meaning.
+        if (answer.outcome() == Outcome.ROOM_WITHDRAWN) {
+            return problem(409, "RoomWithdrawn", "The room went out of service before the booking could be confirmed. "
+                + "Any deposit taken is being refunded.");
+        }
+        if (answer.outcome() == Outcome.DEPOSIT_UNCONFIRMED) {
+            return problem(503, "DepositUnconfirmed", "The card company did not answer, so nothing was booked. "
+                + "Any deposit it took will be refunded.");
+        }
+        if (answer.inProgress()) {
+            return ResponseEntity.status(409).header(HttpHeaders.RETRY_AFTER, "1").contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(new Problem("BookingInProgress", 409, "This booking is still being made. Send the same request again in a moment."));
+        }
+        if (answer.keyReused()) return problem(422, "IdempotencyKeyReused", "This key was used for a different request.");
+        if ("Unavailable".equals(answer.refused())) {
+            return problem(409, "Unavailable", "The room is booked, or out of service, for at least one night of this stay.");
+        }
+        return problem(400, "InvalidDates", "checkOut must be after checkIn.");
     }
 
     @GetMapping(value = "/openapi.yaml", produces = "application/yaml")
@@ -222,26 +244,13 @@ public class HotelApi {
 
         Guest guest = new Guest((String) body.get("guestName"), (String) body.get("guestEmail"));
         DateRange stay = new DateRange(start, end);
-        ResponseEntity<?> answer = unitOfWork.run((service, keys) -> {
-            if (key == null) return toHttp(service.reserve(guest, room, stay)); // no key: exactly as P10
-            // P11 Step 3: claim the key, book, then write the reservation id next to the key - all in
-            // the unit of work's one transaction, so the key and the booking are kept or lost together.
-            KeyClaim claim = keys.claim(key, requestHash(body));
-            if (!claim.claimed()) {
-                // Seen before. Is it the same request, or the same key on a different one?
-                // P11 Step 5: a different hash means the key was reused - say so rather than guess.
-                if (!claim.storedHash().equals(requestHash(body))) {
-                    return problem(422, "IdempotencyKeyReused", "This key was used for a different request.");
-                }
-                // P11 Step 4: the same request, so this is a retry. Do not book: the work is not
-                // repeated, the answer is - the booking the first attempt made, in the same shape.
-                return ResponseEntity.status(201).body(new Booked(claim.storedReservationId(), "Confirmed", false));
-            }
-            BookingResult result = service.reserve(guest, room, stay);
-            if (result.outcome().equals("Accepted")) keys.complete(key, result.reservationId());
-            else keys.release(key); // refused: a later attempt with this key must be free to try again
-            return toHttp(result);
-        });
+        // P12c Step 3: the saga - hold the room, charge the card, confirm - each step its own commit.
+        // P11's key is claimed in the hold's transaction, with the Pending reservation and its run: a retry
+        // is told what the first attempt was told, or 409 BookingInProgress while it is still running;
+        // a key whose booking was not made is freed, so a later attempt books afresh.
+        ResponseEntity<?> answer = toHttp(key == null
+            ? saga.book(guest, room, stay)
+            : saga.book(guest, room, stay, key, requestHash(body)));
         if (answer.getStatusCode().value() == 201) {
             noteWrite();
             cache.invalidate();             // after the unit of work: the booking is saved in PostgreSQL
@@ -259,7 +268,7 @@ public class HotelApi {
             if (found == null) return problem(404, "NotFound", "There is no reservation " + id + ".");
             return ResponseEntity.ok(new ReservationJson(found.id(), found.room().number(),
                 found.stay().checkIn().toString(), found.stay().checkOut().toString(),
-                found.status() == ReservationStatus.CONFIRMED ? "Confirmed" : "Cancelled"));
+                found.status().text()));
         }));
     }
 

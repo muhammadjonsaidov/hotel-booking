@@ -8,9 +8,12 @@
 -- equality operator class for text on its own.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
+-- P12c Step 3: in_service is the front desk's flag - a burst pipe, a broken lock. The saga asks it live,
+-- before it holds a room and again before it confirms one.
 CREATE TABLE rooms (
-    number text PRIMARY KEY,
-    type   text NOT NULL
+    number     text PRIMARY KEY,
+    type       text NOT NULL,
+    in_service boolean NOT NULL DEFAULT true
 );
 
 CREATE TABLE reservations (
@@ -20,13 +23,15 @@ CREATE TABLE reservations (
     room        text NOT NULL,
     check_in    date NOT NULL,
     check_out   date NOT NULL,
-    status      text NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
+    -- P12c Step 3: a reservation is born Pending while the saga takes the deposit. Pending holds the
+    -- room exactly as Confirmed does - the semantic lock.
+    status      text NOT NULL CHECK (status IN ('Pending', 'Confirmed', 'Cancelled')),
     CHECK (check_out > check_in),
 
     CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
         room WITH =,
         daterange(check_in, check_out, '[)') WITH &&
-    ) WHERE (status = 'Confirmed')
+    ) WHERE (status IN ('Pending', 'Confirmed'))   -- the overlap rule counts Pending too
 );
 
 -- P09 Step 1: reservation ids come from here, not from counting the rows.
@@ -48,14 +53,8 @@ CREATE TABLE idempotency_keys (
 -- replica has not received yet, so a replica that was stopped for a while can catch up again.
 SELECT pg_create_physical_replication_slot('replica');
 
--- P12b Step 1: the coordinator's log. One row per booking that changed both databases, written in its
--- own transaction before either database is told to finish. "commit" means: finish both.
--- No row means nobody was ever told to commit, so undoing both is safe.
-CREATE TABLE decisions (
-    reservation_id text PRIMARY KEY,
-    decision       text NOT NULL CHECK (decision IN ('commit', 'abort')),
-    decided_at     timestamptz NOT NULL DEFAULT now()
-);
+-- P12b's decisions table, the two-phase commit coordinator's log, is gone since P12c Step 3: the card
+-- company does not speak PREPARE TRANSACTION, and the booking is a saga (saga_runs, below).
 
 -- P12c Step 2: the outbox. One row per note owed - "somebody must be told about R101" - written in the
 -- booking's own transaction, so the note and the booking commit together or not at all. The relay
@@ -77,4 +76,21 @@ CREATE TABLE emails (
     note_id        bigint PRIMARY KEY,
     reservation_id text NOT NULL,
     sent_at        timestamptz NOT NULL DEFAULT now()
+);
+
+-- P12c Step 3: the saga's own record. One row per booking, written in the same hotel transaction as each
+-- step's own change, so it always says how far the booking got: room_reserved -> charged -> done, or
+-- compensating -> compensated (or stuck, for a person). charge_request is made once, in the first step,
+-- and sent unchanged on every attempt; outcome is what the guest is told, kept so a repeat is told the same.
+CREATE TABLE saga_runs (
+    reservation_id text PRIMARY KEY,
+    state          text NOT NULL CHECK (state IN
+                       ('room_reserved', 'charged', 'done', 'compensating', 'compensated', 'stuck')),
+    guest_email    text NOT NULL,
+    amount         numeric(10,2) NOT NULL,
+    charge_request text NOT NULL,
+    refund_request text,
+    outcome        text CHECK (outcome IN ('Booked', 'DepositDeclined', 'RoomWithdrawn', 'DepositUnconfirmed')),
+    note           text,
+    updated_at     timestamptz NOT NULL DEFAULT now()
 );

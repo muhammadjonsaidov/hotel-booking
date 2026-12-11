@@ -87,6 +87,11 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
         update("DELETE FROM idempotency_keys WHERE key = ?", key);
     }
 
+    @Override
+    public void releaseFor(String reservationId) {
+        update("DELETE FROM idempotency_keys WHERE reservation_id = ?", reservationId);
+    }
+
     private void update(String sql, String... values) {
         db.unwrap(Session.class).doWork(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(sql)) {

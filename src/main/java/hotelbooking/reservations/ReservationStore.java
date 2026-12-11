@@ -20,13 +20,14 @@ public interface ReservationStore {
 
     // Writes the reservation.
     //
-    // Throws OverlapRejectedException if writing it would give the room two Confirmed reservations
-    // covering the same night. The pre-check in reserve usually catches that first; this promise is
+    // Throws OverlapRejectedException if writing it would give the room two reservations that hold it
+    // (Pending or Confirmed) covering the same night. The pre-check in reserve usually catches that first; this promise is
     // what makes the rule true when two requests check at the same moment.
     public void save(Reservation reservation);
 
     // Returns null when no reservation has that id.
     public Reservation find(String id);
 
+    // Reservations that hold this room (P12c: Pending or Confirmed) and share a night with the stay.
     public int countConfirmed(Room room, DateRange stay);
 }

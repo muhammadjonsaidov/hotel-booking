@@ -1,8 +1,8 @@
 # Hotel Booking
 
-A small hotel booking system, built step by step to show how a real backend stays correct as it grows: from an in-memory console program to a Spring Boot HTTP API on PostgreSQL, with a Redis cache, confirmation emails kept in an outbox and carried by a message broker, safe retries, a read replica, and a deposit kept in a second database.
+A small hotel booking system, built step by step to show how a real backend stays correct as it grows: from an in-memory console program to a Spring Boot HTTP API on PostgreSQL, with a Redis cache, confirmation emails kept in an outbox and carried by a message broker, safe retries, a read replica, and a deposit taken by a card company in a saga.
 
-Guests search for free rooms, book a stay (paying a deposit), read their booking and cancel it. Underneath, the app guarantees that a room is never sold twice, even with several app instances running at once, and that a booking and its deposit are saved together or not at all, even if the app crashes halfway.
+Guests search for free rooms, book a stay (paying a deposit), read their booking and cancel it. Underneath, the app guarantees that a room is never sold twice, even with several app instances running at once, and that a booking whose deposit cannot be taken is undone - the room let go and any money refunded - even if the app crashes halfway.
 
 **Contents:** [Quick start](#quick-start) · [What the app does](#what-the-app-does) · [HTTP API](#http-api) · [Architecture](#architecture) · [Guarantees and how they are kept](#guarantees-and-how-they-are-kept) · [Configuration](#configuration) · [Demos and tools](#demos-and-tools) · [Tests](#tests) · [Documentation](#documentation) · [How the project grew](#how-the-project-grew)
 
@@ -11,8 +11,8 @@ Guests search for free rooms, book a stay (paying a deposit), read their booking
 You need **JDK 25** and **Docker**. The Gradle wrapper is included; the first build downloads Gradle and the dependencies.
 
 ```sh
-./gradlew test                    # 38 checks, no Docker needed
-docker compose up -d --wait       # PostgreSQL, its read replica, the payments database, the Redis cache and the message broker
+./gradlew test                    # 41 checks, no Docker needed
+docker compose up -d --wait       # PostgreSQL, its read replica, the card company's database, the Redis cache and the message broker
 ./gradlew bootRun                 # the web app on http://localhost:5080
 ```
 
@@ -35,14 +35,14 @@ The hotel has two rooms, R7 (Standard) and R8 (Deluxe). These rules hold everywh
 
 - **A stay includes check-in and excludes check-out.** 12–14 November occupies the nights of the 12th and 13th, so another guest can arrive on the 14th.
 - **Check-out must be after check-in.** Anything else is `InvalidDates`.
-- **A room can have only one Confirmed reservation per night.** An overlapping booking is `Unavailable`.
+- **A room can be held by only one reservation per night.** A reservation is Pending while its deposit is being taken and Confirmed once it is booked; both hold the room. An overlapping booking is `Unavailable`, and so is a room the front desk has taken out of service.
 - **A booking gets an id** such as `R101`, and the guest can read it back.
 - **Cancelling keeps the history.** The reservation becomes Cancelled and its nights are free again.
-- **A failed confirmation never undoes a booking.** The booking stays saved and Accepted, with `notificationFailed: true`.
-- **A booking can be retried safely.** Send the same `Idempotency-Key` on every attempt and at most one booking is made, and one deposit taken.
-- **Every booking takes a deposit of 120 EUR a night** from the guest's account in the payments database. A guest who cannot pay is refused with `DepositDeclined` and nothing is booked. The deposit is not given back on a cancel.
+- **A confirmation is part of its booking.** It is written in the same commit (the outbox), so a booking is never confirmed without one; `notificationFailed` is always `false`.
+- **A booking can be retried safely.** Send the same `Idempotency-Key` on every attempt and at most one booking is made, and one deposit taken. A repeat that arrives while the first attempt is still running is told `409 BookingInProgress`.
+- **Every booking takes a deposit of 120 EUR a night** from the guest's card, through the card company. A guest whose card is declined is refused with `402 DepositDeclined`, and the held room is let go. A room that goes out of service while the deposit is taken is `409 RoomWithdrawn`, and a card company that does not answer is `503 DepositUnconfirmed`; in both cases the deposit is refunded. The deposit is not given back on a guest's own cancel.
 
-The test guests' accounts (`db/payments.sql`): Maya, Omar and Nora have 500 EUR, Ali 100 - enough for one two-night stay, or none.
+The test guests' cards (`db/payments.sql`): Maya, Omar and Nora have 500 EUR, Ali 100 - enough for one two-night stay, or none.
 
 ## HTTP API
 
@@ -51,7 +51,7 @@ The full contract is [docs/openapi.yaml](docs/openapi.yaml), which the running a
 | Request | Purpose | Answers |
 | --- | --- | --- |
 | `GET /rooms/availability?checkIn=&checkOut=[&limit=&after=]` | Free rooms for a stay, in pages | `200`, `400 InvalidDates / InvalidRequest` |
-| `POST /reservations` | Book a stay and take its deposit. Optional `Idempotency-Key` header | `201`, `400`, `402 DepositDeclined`, `409 Unavailable`, `422 IdempotencyKeyReused`, `503 NotBooked` |
+| `POST /reservations` | Book a stay and take its deposit (hold, charge, confirm). Optional `Idempotency-Key` header | `201`, `400`, `402 DepositDeclined`, `409 Unavailable` / `RoomWithdrawn` / `BookingInProgress`, `422 IdempotencyKeyReused`, `503 DepositUnconfirmed` |
 | `GET /reservations/{id}` | The guest's booking page: Confirmed or Cancelled | `200`, `404 NotFound` |
 | `DELETE /reservations/{id}` | Cancel a Confirmed reservation | `204`, `404 NotFound` |
 | `GET /stats` | Counters: searches, database queries, cache hits and misses (the four email-queue counters stay 0 since P12c) | `200` |
@@ -69,9 +69,9 @@ The app is a **modular monolith** ([ADR-001](docs/adr/adr-001-modular-monolith.m
 
 | Module | Public contract | Internal implementation |
 | --- | --- | --- |
-| Rooms | `Room`, `RoomCatalog` | `InMemoryRoomCatalog` |
-| Reservations | `BookingService`, booking result and domain types, `ReservationStore`, `IdempotencyStore`, `KeyClaim` | In-memory and PostgreSQL stores for reservations and idempotency keys |
-| Payments | `PaymentService` (`takeDeposit`), `PaymentStatus` (`PAID`, `DECLINED`, `UNAVAILABLE`) | `InMemoryPaymentService` (tests, demo, race) and `PostgresPaymentService` (the payments database) |
+| Rooms | `Room`, `RoomCatalog`, `FrontDesk` (is a room in service?) | In-memory and PostgreSQL room catalogs and front desks |
+| Reservations | `BookingService` (hold, confirm, release, cancel), booking result and domain types (`Reservation`: Pending, Confirmed, Cancelled), `ReservationStore`, `IdempotencyStore`, `KeyClaim` | In-memory and PostgreSQL stores for reservations and idempotency keys |
+| Payments | `CardCompany` (`charge`, `refund`, each with a request id), `ChargeStatus`, `RefundStatus` | `InMemoryCardCompany` (tests, demo, race) and `PostgresCardCompany` (the card company's database) |
 | Notifications | `Confirmation`, `NotificationSender`, `CountingNotificationSender`, `NotificationCounts` | `OutboxNotificationSender` (the note, in the booking's transaction), `OutboxRelay`, `RedisStreamBroker`, `EmailService`; simulated email and SMS senders; P10's `QueuedNotificationSender` (tests only) |
 
 ```text
@@ -79,7 +79,7 @@ src/main/java/hotelbooking/
 ├── Main.java          wires the modules, databases and cache together
 ├── CommitCost.java    the --commit-cost measurement
 ├── api/               HTTP layer: HotelApi, AvailabilityCache, ReadYourWrites, Retry,
-│                      TwoPhaseCommit (the coordinator)
+│                      BookingSaga (the orchestrator) and its saga_runs log
 ├── rooms/
 │   └── internal/
 ├── reservations/
@@ -96,8 +96,8 @@ Reservations uses only the other modules' public contracts. Notifications receiv
 
 | Component | Port | Holds | If it is lost |
 | --- | --- | --- | --- |
-| PostgreSQL primary (`db`) | 5432 | Rooms, reservations, idempotency keys, the coordinator's `decisions`, the `outbox` of emails owed and the `emails` already handled: the source of truth for bookings | Bookings are lost. It must survive. |
-| PostgreSQL payments (`payments`) | 5434 | The guests' `accounts` and the deposits taken (`payments`); commits on its own | Deposits are lost, and no booking can be made (503). It must survive. |
+| PostgreSQL primary (`db`) | 5432 | Rooms (with the front desk's `in_service`), reservations, idempotency keys, the saga's `saga_runs`, the `outbox` of emails owed and the `emails` already handled: the source of truth for bookings | Bookings are lost. It must survive. |
+| PostgreSQL card company (`payments`) | 5434 | The guests' card `accounts` and what was decided for every request id (`charges`); commits every call at once | Charges and refunds are lost, and no booking can be made (503). In real life it is another company's system. |
 | PostgreSQL replica (`replica`) | 5433 | A streaming copy of the primary, read-only and a moment behind | Reads fall back to the primary. Bookings never need it. |
 | Redis (`cache`) | 6379 | Copies of search answers, for 30 seconds | Searches go to the database. Nothing is lost. |
 | Redis (`broker`) | 6380 | The stream `notes`: each outbox note the relay published, and which the email service has acknowledged; written to disk before it answers (`appendfsync always`) | Nothing owed is lost while the outbox has it, but notes not yet emailed would have to be published again. It should survive. |
@@ -113,7 +113,7 @@ The console demo and race use in-memory lists that are gone when the process exi
 | **Every committed booking is emailed, once, and a slow mail server never slows it** | The confirmation is a row in the `outbox`, written in the booking's own transaction: both commit or neither does, so a booking that was undone emails nobody and a crash loses no email. A relay in the app publishes each unsent note to the broker, then marks it sent; killed in between, it publishes the note again. The email service records every note id it has handled (`emails`) and acknowledges the broker only after that commit, so a note handed over twice is emailed once. A broker that is down delays emails, never bookings. | [ADR-004](docs/adr/adr-004-notification-concurrency.md), [outbox trace](docs/measurements/outbox-trace.md) |
 | **A retried booking books once** | The `Idempotency-Key` is claimed in the same transaction as the booking. A repeat with the same body answers `201` with the reservation already made; the same key on a different booking answers `422`. Keys are kept 24 hours and cleaned up hourly. `Retry` gives clients backoff, full jitter and a deadline. | [ADR-005](docs/adr/adr-005-idempotent-booking.md) |
 | **Reads scale without hiding a guest's own change** | The booking page and cache-missing searches read the replica. For 5 seconds after a client writes, its reads go to the primary. A search the replica answers within 5 seconds of any write is not cached. A replica that refuses connections (1 s) or stops answering (3 s) is skipped for 5 seconds. | [ADR-006](docs/adr/adr-006-read-replica.md) |
-| **A booking and its deposit happen together or not at all**, even through a crash | Two-phase commit, with the app as coordinator: `PREPARE TRANSACTION` on both databases, the decision written to `decisions`, then `COMMIT PREPARED` on both. A no from either side aborts both (503). Nothing is undone after the decision. A coordinator that dies between the phases leaves both prepared and their rows locked until somebody finishes them from `decisions` - watch `pg_prepared_xacts` on both databases. | [ADR-007](docs/adr/adr-007-two-phase-commit.md) |
+| **A booking whose deposit is not taken is undone, and the money given back** | A saga run inside the app: hold the room (a Pending reservation), charge the card company, confirm - three commits, each with its progress in `saga_runs` in the same hotel transaction. Every step after the first starts with a compare-and-set on the run's state, so two drivers never both act. A refused later step is made amends for: the room let go in the transaction that decides "not booked", the deposit refunded under its own request id. The card company answers a request id it has seen from its own record, so a charge or refund sent again is never taken twice. (P12b's two-phase commit was removed: a card company does not speak `PREPARE TRANSACTION`.) | [ADR-007](docs/adr/adr-007-two-phase-commit.md), [saga trace](docs/measurements/saga-trace.md) |
 
 ## Configuration
 
@@ -124,13 +124,12 @@ Every setting is an environment variable with a sensible default.
 | `HOTEL_PORT` | `5080` | The web app's port |
 | `HOTEL_DB_PORT` | `5432` | PostgreSQL primary |
 | `HOTEL_REPLICA_PORT` | `5433` | PostgreSQL replica |
-| `HOTEL_PAYMENTS_PORT` | `5434` | PostgreSQL payments database |
+| `HOTEL_PAYMENTS_PORT` | `5434` | The card company's PostgreSQL database |
 | `HOTEL_REDIS_PORT` | `6379` | Redis cache |
 | `HOTEL_BROKER_PORT` | `6380` | Redis message broker |
 | `HOTEL_READ_YOUR_WRITES_SECONDS` | `5` | How long a client's reads stay on the primary after it writes |
 | `HOTEL_EMAIL_SECONDS` | `0` | Simulated time to send one email. `1` behaves like a real mail server. |
 | `HOTEL_SLOW_STEP` | `0` | Seconds to pause between checking and saving a booking, to expose races |
-| `HOTEL_CRASH_BETWEEN_PHASES` | unset | `1` halts the app right after a booking's commit decision is written, leaving both databases prepared (for practising recovery) |
 | `HOTEL_CRASH_BEFORE_MARK` | unset | `1` halts the app right after the relay publishes a note and before it marks it sent, so the note goes out twice |
 
 ## Demos and tools
@@ -145,9 +144,9 @@ It prints:
 
 ```text
 Free rooms 12-14 Nov: R7, R8
-Maya books R7 12-14 Nov: Accepted R101
+Maya books R7 12-14 Nov: Booked R101
 Omar books R7 13-15 Nov: Unavailable
-Nora books R7 14-16 Nov: Accepted R102
+Nora books R7 14-16 Nov: Booked R102
 Omar books R8 15-15 Nov: InvalidDates
 Free rooms 12-14 Nov: R8
 Maya cancels R101: True
@@ -165,7 +164,7 @@ In the console, the race pauses between checking availability and saving, so May
 
 ```text
 Maya and Omar both book R7 for 12-14 Nov at the same moment...
-Maya: Accepted R101
+Maya: Booked R101
 Omar: Unavailable
 Confirmed reservations for R7 on 12-14 Nov: 1
 Only one guest has R7.
@@ -189,32 +188,30 @@ java tools/RaceHttp.java http://localhost:5081                                  
 | `java tools/Measure.java [checkIn checkOut]` | 1,000 searches in a row: their timing, and the database queries and cache hits from `/stats` |
 | `java tools/Burst.java` | 30 bookings as fast as possible, then the `/stats` counters (the email-queue ones stay 0 since P12c) |
 | `java tools/RaceHttp.java [url]` | Two simultaneous bookings for the same room and nights |
-| `java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar --commit-cost` | The same booking-and-deposit job 200 times one after the other and with two-phase commit, on scratch tables; no app needed |
+| `java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar --commit-cost` | P12b's measurement: the same booking-and-deposit job 200 times one after the other and with two-phase commit, on scratch tables of its own; no app needed |
 
-### Finishing a stuck booking by hand
+### How far a booking got
 
-If the app dies between the two phases (try `HOTEL_CRASH_BETWEEN_PHASES=1`), list the prepared transactions on both databases, look each one up in the coordinator's log, and finish it that way:
+Every booking has a row in `saga_runs` in the hotel database, written with each of its steps: `room_reserved` (held, Pending), `charged`, then `done` - or `compensating` while its deposit is being given back, `compensated` once it has been, and `stuck` when the card company refused the refund and a person has to pay it some other way (the reason is in `note`).
 
 ```sql
-SELECT gid FROM pg_prepared_xacts;                         -- on db and on payments: booking-R<n>, payment-R<n>
-SELECT decision FROM decisions WHERE reservation_id = 'R<n>';  -- on db
-COMMIT PREPARED 'booking-R<n>';    -- decision commit: COMMIT PREPARED on both
-ROLLBACK PREPARED 'booking-R<n>';  -- decision abort, or no row: ROLLBACK PREPARED on both
+SELECT reservation_id, state, charge_request, refund_request, outcome, note FROM saga_runs ORDER BY reservation_id;  -- on db
+SELECT request_id, kind, amount FROM charges ORDER BY request_id;                                                   -- on payments
 ```
 
-[docs/measurements/two-databases.md](docs/measurements/two-databases.md) walks through it.
+[docs/measurements/saga-trace.md](docs/measurements/saga-trace.md) walks through it. (Before P12c the booking was a two-phase commit, finished by hand from `pg_prepared_xacts` when the coordinator died: [docs/measurements/two-databases.md](docs/measurements/two-databases.md).)
 
 ## Tests
 
-`./gradlew test` runs 38 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+`./gradlew test` runs 41 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
-| `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation |
+| `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation - every booking through the saga |
 | `BookingNotificationTests` | 3 | Confirmation ids, a confirmation that cannot be written failing the booking, SMS |
 | `ArchitectureTests` | 3 | Module boundaries: Reservations uses no other module's internals; Rooms depends on no module; Payments and Notifications do not depend on Reservations |
 | `ApiTests` | 22 | The HTTP API through MockMvc, with in-memory stores (see below) |
-| `TwoPhaseCommitTests` | 2 | The coordinator's protocol, with recording databases: the decision is written before anybody is told to commit, and a no from payments undoes the booking's promise |
+| `SagaTests` | 5 | The saga on a hotel and card company in memory: a booking that goes well ends done with one charge; a declined deposit lets the room go and frees the key; a room taken out of service is refunded and let go; a refund the card refuses leaves the run stuck for a person; a run resumed after a crash charges the card once |
 | `OutboxTests` | 3 | The relay publishes before it marks; a relay killed before marking publishes the note again; a note handed over twice is emailed once |
 
 The `ApiTests`, grouped by concern:
@@ -224,7 +221,7 @@ The `ApiTests`, grouped by concern:
 - **Email queue (3):** handing over a slow email is immediate, a burst larger than the queue is refused and counted, and a drained shutdown finishes everything it accepted.
 - **Safe retries (4):** the same key twice makes one booking with the same id, the same key on a different request answers 422, two keys make two bookings, and the retry helper stops at its deadline.
 - **Read replica (5), with a replica that can be made to fall behind:** a booking can be read back, a guest sees their own booking while the replica is behind, a client that has not written reads the replica, reads return to the replica after the 5-second window, and a search the replica answered just after a booking is not cached.
-- **Deposit (2):** a booking takes its deposit (240 for two nights), and a declined deposit books nothing and takes nothing.
+- **Deposit (2):** a booking takes its deposit (240 for two nights, under charge id `c-R101`), and a declined deposit takes nothing and leaves the held reservation Cancelled.
 
 The architecture rules were proven to bite: making `BookingService` reference the internal email sender failed the expected rule while the behaviour tests still passed.
 
@@ -236,7 +233,7 @@ The [documentation index](docs/README.md) describes every document. In short:
 | --- | --- |
 | [`docs/design/`](docs/design) | Requirements, quality scenarios, business contexts and the running design notes |
 | [`docs/adr/`](docs/adr) | Seven architecture decision records, each with its context, consequences and rejected options |
-| [`docs/measurements/`](docs/measurements) | Capacity estimate, API check, cache experiment, race interleaving, queue trace, replica lag, two databases traced by hand, the cost of two-phase commit, the outbox trace |
+| [`docs/measurements/`](docs/measurements) | Capacity estimate, API check, cache experiment, race interleaving, queue trace, replica lag, two databases traced by hand, the cost of two-phase commit, the outbox trace, the saga trace |
 | [`docs/notes/`](docs/notes) | Lecture notes behind the decisions |
 | [`docs/activitysheets/`](docs/activitysheets) | The original session tasks, P03 to P12c |
 
@@ -258,4 +255,4 @@ Plus the [API contract](docs/openapi.yaml), [diagrams](docs/diagrams.drawio) (op
 | 10 | P12 | A streaming read replica, its lag measured, read-your-writes for 5 s, the replica stopped with and without synchronous commit | ADR-006 |
 | — | After P12 | Stale replica answers kept out of the cache, hourly key cleanup, replica read timeout and rest period | ADR-005, ADR-006 |
 | 11 | P12b | A payments database and a deposit with every booking, committed with the hotel database by two-phase commit; the coordinator killed between the phases and finished by hand; its cost measured; confirmations sent only after the commit | ADR-007 |
-| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service | — |
+| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service; the booking made a saga - hold, charge a card company, confirm - with amends for a refused step, replacing two-phase commit | — |

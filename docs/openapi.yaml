@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.5.0
+  version: 1.6.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -49,13 +49,14 @@ paths:
     post:
       operationId: reserve
       summary: Book a room for a stay
+      description: Since 1.6.0 a booking is a saga - the room is held (Pending), the card company takes the deposit, then the booking is confirmed, each step committed on its own. A booking that is not made leaves a Cancelled reservation behind, and may leave a charge and its refund with the card company. notificationFailed is always false - the confirmation is written in the same commit as the booking.
       parameters:
         - name: Idempotency-Key
           in: header
           required: false
           schema: { type: string }
           example: k-7f3a
-          description: Made by the client once per booking intention and sent unchanged on every attempt. A repeat with the same key and the same body answers the first 201 again and books nothing; without the header the endpoint behaves as before.
+          description: Made by the client once per booking intention and sent unchanged on every attempt. A repeat with the same key and the same body answers what the first attempt was answered and books nothing - or 409 BookingInProgress while the first attempt is still being made. A key whose booking was not made (402, 409 RoomWithdrawn, 503) is freed, so a repeat books afresh. Without the header the endpoint behaves as before.
       requestBody:
         required: true
         content:
@@ -78,16 +79,16 @@ paths:
           description: InvalidRequest when the body is not JSON (or not sent as application/json) or a field is missing, empty or not text; InvalidDates when a date is not a date such as 2026-11-12 or checkOut is not after checkIn; UnknownRoom when the hotel has no such room.
         "402":
           $ref: "#/components/responses/Problem"
-          description: DepositDeclined when the guest's account cannot pay the deposit, 120 EUR a night. Nothing is booked and nothing is taken.
+          description: DepositDeclined when the card company declines the deposit, 120 EUR a night. Nothing is booked and nothing is taken; the held reservation is left Cancelled.
         "409":
           $ref: "#/components/responses/Problem"
-          description: Unavailable when the room is booked for at least one night of the stay.
+          description: Unavailable when the room is booked, or out of service, for at least one night of the stay - nothing was written and nothing taken. RoomWithdrawn (1.6.0) when the room went out of service while the deposit was being taken - the reservation is Cancelled and the deposit is refunded. BookingInProgress (1.6.0), with Retry-After 1, when a repeat with the same Idempotency-Key arrives while the first attempt is still being made.
         "422":
           $ref: "#/components/responses/Problem"
           description: IdempotencyKeyReused when the Idempotency-Key was already used for a different request.
         "503":
           $ref: "#/components/responses/Problem"
-          description: NotBooked when the payments database did not answer, or the two databases could not both promise to commit. Nothing is booked and nothing is taken; the same request can be sent again.
+          description: DepositUnconfirmed (1.6.0) when the card company did not answer. Nothing is booked - the reservation is Cancelled - and any deposit it took is refunded. (NotBooked, from 1.5.0, is no longer sent - the two-phase commit it reported is gone - but keeps its meaning, nothing was taken.)
   /reservations/{id}:
     get:
       operationId: getReservation
@@ -182,21 +183,21 @@ components:
         room: { type: string, example: R7 }
         checkIn: { type: string, format: date }
         checkOut: { type: string, format: date }
-        status: { type: string, enum: [Confirmed, Cancelled] }
+        status: { type: string, enum: [Pending, Confirmed, Cancelled], description: Pending (1.6.0) while the booking is still being made - the room is held. }
     Reservation:
       type: object
       required: [id, status, notificationFailed]
       properties:
         id: { type: string, example: R101 }
         status: { type: string, enum: [Confirmed] }
-        notificationFailed: { type: boolean }
+        notificationFailed: { type: boolean, description: Always false since 1.6.0. }
     Problem:
       type: object
       required: [title, status, detail]
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked, RoomWithdrawn, DepositUnconfirmed, BookingInProgress]
           description: The error's name. Clients compare this value; detail is for people. New titles can be added in a later version, so treat a title you do not know as a generic error for its status code.
         status: { type: integer }
         detail: { type: string }

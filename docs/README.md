@@ -46,6 +46,7 @@ Each record has the same shape: Status, Context, Decision, Consequences and the 
 | [Two databases, one booking](measurements/two-databases.md) | A booking and its deposit committed one after the other, then with prepared transactions, by hand in psql. | P12b |
 | [What two-phase commit costs](measurements/two-phase-cost.md) | The same job 200 times one after the other and with two-phase commit (`--commit-cost`), three runs. | P12b |
 | [The confirmation that is owed](measurements/outbox-trace.md) | A committed booking whose email was lost when the app was killed, then the outbox that keeps it. | P12c |
+| [The booking as a saga](measurements/saga-trace.md) | Hold, charge, confirm: what each answer of a booking leaves in the hotel database and with the card company. | P12c |
 
 ## Lecture notes
 

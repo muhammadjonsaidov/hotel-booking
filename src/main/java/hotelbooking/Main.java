@@ -8,18 +8,18 @@ import hotelbooking.api.ReadYourWrites.ReadAnswer;
 import hotelbooking.api.ReadYourWrites.ReadFrom;
 import hotelbooking.api.ReadYourWrites.ReadWork;
 import hotelbooking.api.Stats;
-import hotelbooking.api.TwoPhaseCommit;
-import hotelbooking.api.TwoPhaseCommit.Outcome;
-import hotelbooking.api.TwoPhaseCommit.PostgresDecisionLog;
-import hotelbooking.api.TwoPhaseCommit.PostgresParticipant;
+import hotelbooking.api.BookingSaga;
+import hotelbooking.api.BookingSaga.HotelWork;
+import hotelbooking.api.BookingSaga.SagaAnswer;
+import hotelbooking.api.InMemorySagaLog;
+import hotelbooking.api.PostgresSagaLog;
 
-import hotelbooking.payments.PaymentService;
-import hotelbooking.payments.internal.InMemoryPaymentService;
-import hotelbooking.payments.internal.PostgresPaymentService;
+import hotelbooking.payments.internal.InMemoryCardCompany;
+import hotelbooking.payments.internal.PostgresCardCompany;
 import hotelbooking.reservations.BookingService;
-import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
+import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.reservations.internal.PostgresIdempotencyStore;
 import hotelbooking.reservations.internal.PostgresReservationStore;
@@ -32,9 +32,12 @@ import hotelbooking.notifications.internal.OutboxNotificationSender;
 import hotelbooking.notifications.internal.OutboxRelay;
 import hotelbooking.notifications.internal.RedisStreamBroker;
 
+import hotelbooking.rooms.FrontDesk;
 import hotelbooking.rooms.Room;
 import hotelbooking.rooms.RoomCatalog;
 import hotelbooking.rooms.internal.InMemoryRoomCatalog;
+import hotelbooking.rooms.internal.InMemoryFrontDesk;
+import hotelbooking.rooms.internal.PostgresFrontDesk;
 import hotelbooking.rooms.internal.PostgresRoomCatalog;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -73,6 +76,9 @@ import org.springframework.boot.data.redis.autoconfigure.LettuceClientConfigurat
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
@@ -88,8 +94,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 //                                  HOTEL_BROKER_PORT moves the message broker off 6380 (P12c)
 //                                  HOTEL_CRASH_BEFORE_MARK=1 stops the app after the relay publishes a note, before it marks it sent (P12c Step 2)
 //                                  HOTEL_REPLICA_PORT moves the replica off 5433 (P12)
-//                                  HOTEL_PAYMENTS_PORT moves the payments database off 5434 (P12b)
-//                                  HOTEL_CRASH_BETWEEN_PHASES=1 stops the app after a booking's decision is written (P12b Step 5)
+//                                  HOTEL_PAYMENTS_PORT moves the card company's database off 5434 (P12b, P12c)
 // ./gradlew run --args="--demo" -> the P06 demo, with the data in lists
 // ./gradlew run --args="--race" -> two guests book the same room at the same moment
 // java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar --commit-cost -> P12b Step 4: what two-phase commit costs
@@ -111,9 +116,10 @@ public class Main {
     // The wiring chooses the internal implementations and connects their public contracts.
     private static final RoomCatalog CATALOG = new InMemoryRoomCatalog(List.of(R7, R8));
 
-    // P12b: a read books nothing, so it never takes a deposit; one that tried would be a bug.
-    private static final PaymentService NO_DEPOSITS = (reservationId, guestEmail, amount) -> {
-        throw new IllegalStateException("A read took a deposit for " + reservationId + ".");
+    // P12c: a read books nothing, so it never asks the front desk whether a room can be held; one that
+    // tried would be a bug.
+    private static final FrontDesk NO_FRONT_DESK = room -> {
+        throw new IllegalStateException("A read asked the front desk about " + room.number() + ".");
     };
 
     // P12c Step 2: the queue in memory is gone, so GET /stats has no queue to count: its four
@@ -156,34 +162,16 @@ public class Main {
         AvailabilityCache cache = new AvailabilityCache(new AvailabilityCache.RedisKeyValueStore(redis));
         // P09 Step 1 widens the gap between the check and the save, so the race happens on every run.
         int slowStepMs = (int) (Double.parseDouble(System.getenv().getOrDefault("HOTEL_SLOW_STEP", "0")) * 1000);
-        // P12b: the payments database, a second PostgreSQL that commits on its own. A stopped one must
-        // answer at once, so a booking is refused in two seconds rather than hanging. The pool tests a
-        // connection that has sat unused for more than half a second before handing it out (HikariCP's
-        // default), so a payments database that was stopped and started again is simply connected to
-        // afresh.
         String hotelUrl = "jdbc:postgresql://localhost:" + System.getenv().getOrDefault("HOTEL_DB_PORT", "5432") + "/hotel";
-        String paymentsUrl = "jdbc:postgresql://localhost:" + System.getenv().getOrDefault("HOTEL_PAYMENTS_PORT", "5434") + "/payments";
-        HikariDataSource payments = pool("payments", paymentsUrl);
+        // P12c Step 3: the card company's database. A stopped one must answer at once, so a booking is
+        // refused in two seconds rather than hanging. The pool tests a connection that has sat unused for
+        // more than half a second before handing it out, so a card company that was stopped and started
+        // again is simply connected to afresh. P12b's two-phase commit coordinator, its decisions table and
+        // its own pools are gone: the card company does not speak PREPARE TRANSACTION.
+        HikariDataSource payments = pool("payments", "jdbc:postgresql://localhost:"
+            + System.getenv().getOrDefault("HOTEL_PAYMENTS_PORT", "5434") + "/payments");
         payments.setConnectionTimeout(2000);
-        // P12b: the coordinator's own small pools, one per database. COMMIT PREPARED and the decision
-        // never wait for a connection a request is holding, and nothing connects until it is needed.
-        HikariDataSource hotelCommits = pool("hotel-commits", hotelUrl);
-        hotelCommits.setMaximumPoolSize(2);
-        HikariDataSource paymentsCommits = pool("payments-commits", paymentsUrl);
-        paymentsCommits.setMaximumPoolSize(2);
-        paymentsCommits.setConnectionTimeout(2000);
-        // P12b Step 5: the coordinator dies after the decision is written and before anybody is told.
-        // Runtime.halt stops the JVM at once, the way a crash does: no shutdown hook runs, nothing
-        // unwinds, nothing is sent.
-        Consumer<String> betweenPhases = transaction -> {
-            if ("1".equals(System.getenv("HOTEL_CRASH_BETWEEN_PHASES"))) {
-                System.out.println("HOTEL_CRASH_BETWEEN_PHASES: booking-" + transaction + " and payment-" + transaction
-                    + " are prepared and the decision is written; stopping before either database is told.");
-                System.out.flush();
-                Runtime.getRuntime().halt(1);
-            }
-        };
-        TwoPhaseCommit coordinator = new TwoPhaseCommit(new PostgresDecisionLog(hotelCommits), betweenPhases);
+        PostgresCardCompany card = new PostgresCardCompany(payments);
 
         // P12c Step 2: the relay and the email service, each on its own connections - one to the hotel
         // database, one to the broker - so neither ever waits for a connection a request is holding.
@@ -201,55 +189,42 @@ public class Main {
             emailService.stop();
         }, "outbox-stop"));
 
-        // One request: a fresh store in its own transaction, counted for GET /stats; save what changed
-        // at the end. P11 shares that transaction - one connection - between the reservations and
-        // the idempotency keys, and commits only when the request succeeded, so a refused booking
-        // leaves no key behind, and a crash midway leaves neither the key nor the booking.
-        // P12b adds a second transaction, in the payments database, begun only when a deposit is
-        // taken - so a cancel or a read never needs the payments database. Closing deposits ends it:
-        // its connection goes back to the pool, which rolls back whatever was neither committed nor
-        // prepared.
-        // P12c Step 2: the confirmation is a row in the outbox, written on the request's own session -
-        // so it commits with the booking (and is prepared with it, in a two-phase commit) or not at
-        // all. That also does what the fix after P12b Step 3 did by holding emails until the commit:
-        // an aborted or rolled-back booking leaves no note, so nobody is emailed.
+        // P12c: one step of the saga is one hotel transaction - the reservations, the keys and saga_runs on
+        // one EntityManager. It commits when work returns; an exception rolls everything back. The
+        // confirmation is a row in the outbox, written on the same session in the confirm step (Step 2).
+        BookingSaga.Hotel hotel = work -> transactions.executeWithoutResult(transaction -> {
+            PostgresReservationStore store = new PostgresReservationStore(db, rooms);
+            BookingService service = new BookingService(rooms, new CountingReservationStore(store, stats),
+                new PostgresFrontDesk(db), new OutboxNotificationSender(db), slowStepMs);
+            work.accept(new HotelWork(service, new PostgresIdempotencyStore(db), new PostgresSagaLog(db)));
+            store.saveChanges();
+        });
+        // P12c: the search cache must not decide a booking. A cache that cannot be reached is said once per
+        // step and skipped: the answer it could not clear expires by itself within 30 seconds. Only the
+        // cache client's own failures are caught - Spring Data Redis reports them as these three.
+        Runnable roomsChanged = () -> {
+            try {
+                cache.invalidate();
+            } catch (RedisConnectionFailureException | QueryTimeoutException | RedisSystemException cacheFailure) {
+                System.out.println("Search cache: not cleared - a search can be up to 30 seconds old.");
+            }
+        };
+        BookingSaga saga = new BookingSaga(hotel, card, chargeRequest -> { }, roomsChanged);
+
+        // A cancel: one request, a fresh store in its own transaction, counted for GET /stats; save what
+        // changed at the end, and commit only a 2xx answer.
         HotelApi.UnitOfWork unitOfWork = work ->
             transactions.execute(transaction -> {
-                try (PostgresPaymentService deposits = new PostgresPaymentService(payments)) {
-                    PostgresReservationStore store = new PostgresReservationStore(db, rooms);
-                    PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
-                    var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), deposits,
-                        new OutboxNotificationSender(db), slowStepMs), keys);
-                    if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
-                        // A refused booking, a key reused on a different request, a reservation that is
-                        // not there, a declined deposit: nothing this request did may be kept. Roll back -
-                        // the payments transaction too, if there is one, when deposits closes.
-                        transaction.setRollbackOnly();
-                        return result;
-                    }
-                    store.saveChanges();
-                    if (deposits.takenFor() == null) {
-                        // A cancel, or a retry answered from its key: only the hotel database changed, and
-                        // the TransactionTemplate commits it.
-                        return result;
-                    }
-                    // P12b: two databases changed. They commit together, or neither does. The booking's
-                    // participant is the request's own transaction: Hibernate hands over the very
-                    // connection it holds it on.
-                    Connection booking = db.unwrap(Session.class).doReturningWork(connection -> connection);
-                    Outcome outcome = coordinator.commit(deposits.takenFor(), List.of(
-                        new PostgresParticipant("booking", booking, hotelCommits),
-                        new PostgresParticipant("payment", deposits.transaction(), paymentsCommits)));
-                    if (outcome == Outcome.ABORTED) {
-                        transaction.setRollbackOnly();
-                        return HotelApi.problem(503, "NotBooked",
-                            "The two databases could not both promise to commit, so nothing was booked.");
-                    }
-                    // Committed, by COMMIT PREPARED on the coordinator's own connections. PREPARE TRANSACTION
-                    // ended the request's transaction, so the TransactionTemplate's commit that follows
-                    // finds nothing open and sends nothing.
+                PostgresReservationStore store = new PostgresReservationStore(db, rooms);
+                PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
+                var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats),
+                    new PostgresFrontDesk(db), new OutboxNotificationSender(db), slowStepMs), keys);
+                if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
+                    transaction.setRollbackOnly();
                     return result;
                 }
+                store.saveChanges();
+                return result;
             });
 
         // P12: the same tables on the replica (HOTEL_REPLICA_PORT only if 5433 is taken). A pool made
@@ -286,7 +261,7 @@ public class Main {
             Connection connection = DataSourceUtils.getConnection(database);
             try (Session session = sessions.withOptions().connection(connection).openSession()) {
                 PostgresReservationStore store = new PostgresReservationStore(session, rooms);
-                return work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), NO_DEPOSITS, NO_QUEUE));
+                return work.apply(new BookingService(rooms, new CountingReservationStore(store, stats), NO_FRONT_DESK, NO_QUEUE));
             } finally {
                 DataSourceUtils.releaseConnection(connection, database);
             }
@@ -334,7 +309,7 @@ public class Main {
             }
         }, 0, 1, TimeUnit.HOURS);
 
-        return new HotelApi(rooms, unitOfWork, reads, ownWrites, stats, cache, NO_QUEUE);
+        return new HotelApi(rooms, saga, unitOfWork, reads, ownWrites, stats, cache, NO_QUEUE);
     }
 
     // P12b: a pool on one PostgreSQL database that connects on first use, not at start-up.
@@ -420,17 +395,31 @@ public class Main {
         return false;
     }
 
+    // P12c: the saga on a hotel kept in memory - store, keys, saga_runs, front desk and card company - for
+    // the demo and the race. A list has no transaction: each step simply runs.
+    private record InMemoryBooking(BookingSaga saga, BookingService service) {}
+
+    private static InMemoryBooking inMemoryBooking(InMemoryReservationStore store, EmailNotificationSender email, int slowStepMs) {
+        BookingService service = new BookingService(CATALOG.all(), store, new InMemoryFrontDesk(), email, slowStepMs);
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore();
+        InMemorySagaLog runs = new InMemorySagaLog();
+        BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)),
+            new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
+        return new InMemoryBooking(saga, service);
+    }
+
     private static void runDemo() {
         InMemoryReservationStore store = new InMemoryReservationStore();
         EmailNotificationSender email = new EmailNotificationSender();
-        BookingService service = new BookingService(CATALOG.all(), store,
-                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), email);
+        InMemoryBooking booking = inMemoryBooking(store, email, 0);
+        BookingSaga saga = booking.saga();
+        BookingService service = booking.service();
 
         System.out.println("Free rooms 12-14 Nov: " + names(service.findFreeRooms(nov(12, 14))));
-        System.out.println("Maya books R7 12-14 Nov: " + service.reserve(MAYA, R7, nov(12, 14)));
-        System.out.println("Omar books R7 13-15 Nov: " + service.reserve(OMAR, R7, nov(13, 15)));
-        System.out.println("Nora books R7 14-16 Nov: " + service.reserve(NORA, R7, nov(14, 16)));
-        System.out.println("Omar books R8 15-15 Nov: " + service.reserve(OMAR, R8, nov(15, 15)));
+        System.out.println("Maya books R7 12-14 Nov: " + saga.book(MAYA, R7, nov(12, 14)));
+        System.out.println("Omar books R7 13-15 Nov: " + saga.book(OMAR, R7, nov(13, 15)));
+        System.out.println("Nora books R7 14-16 Nov: " + saga.book(NORA, R7, nov(14, 16)));
+        System.out.println("Omar books R8 15-15 Nov: " + saga.book(OMAR, R8, nov(15, 15)));
         System.out.println("Free rooms 12-14 Nov: " + names(service.findFreeRooms(nov(12, 14))));
         System.out.println("Maya cancels R101: " + boolText(service.cancel("R101")));
         System.out.println("Free rooms 12-14 Nov: " + names(service.findFreeRooms(nov(12, 14))));
@@ -440,14 +429,13 @@ public class Main {
     private static void runRace() throws InterruptedException {
         InMemoryReservationStore store = new InMemoryReservationStore();
         // Each request now spends half a second between checking and saving.
-        BookingService service = new BookingService(CATALOG.all(), store,
-                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), new EmailNotificationSender(), 500);
+        BookingSaga saga = inMemoryBooking(store, new EmailNotificationSender(), 500).saga();
         DateRange stay = nov(12, 14);
-        BookingResult[] results = new BookingResult[2];
+        SagaAnswer[] results = new SagaAnswer[2];
 
         System.out.println("Maya and Omar both book R7 for 12-14 Nov at the same moment...");
-        Thread mayaRequest = new Thread(() -> results[0] = service.reserve(MAYA, R7, stay));
-        Thread omarRequest = new Thread(() -> results[1] = service.reserve(OMAR, R7, stay));
+        Thread mayaRequest = new Thread(() -> results[0] = saga.book(MAYA, R7, stay));
+        Thread omarRequest = new Thread(() -> results[1] = saga.book(OMAR, R7, stay));
         mayaRequest.start();
         Thread.sleep(100); // Omar clicks a moment after Maya
         omarRequest.start();

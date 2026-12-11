@@ -38,8 +38,13 @@ import hotelbooking.notifications.Confirmation;
 import hotelbooking.notifications.NotificationCounts;
 import hotelbooking.notifications.internal.EmailNotificationSender;
 import hotelbooking.notifications.internal.QueuedNotificationSender;
-import hotelbooking.payments.internal.InMemoryPaymentService;
-import hotelbooking.reservations.BookingResult;
+import hotelbooking.api.BookingSaga;
+import hotelbooking.api.BookingSaga.HotelWork;
+import hotelbooking.api.BookingSaga.SagaAnswer;
+import hotelbooking.api.InMemorySagaLog;
+import hotelbooking.payments.internal.InMemoryCardCompany;
+import hotelbooking.reservations.ReservationStatus;
+import hotelbooking.rooms.internal.InMemoryFrontDesk;
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
@@ -98,30 +103,37 @@ class ApiTests {
         return newApp(store, false, Clock.systemUTC());
     }
 
-    // P12b: the payments database is handed in too, so a test can read the balances afterwards.
-    static MockMvc newApp(InMemoryReservationStore store, InMemoryPaymentService payments) {
-        return newApp(store, false, Clock.systemUTC(), payments);
+    // P12b: the card company is handed in too, so a test can read the balances afterwards.
+    static MockMvc newApp(InMemoryReservationStore store, InMemoryCardCompany card) {
+        return newApp(store, false, Clock.systemUTC(), card);
     }
 
     static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock) {
-        return newApp(store, replicaIsBehind, clock, new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES));
+        return newApp(store, replicaIsBehind, clock, new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
     }
 
     // P12: replicaIsBehind gives the app a replica that never receives a write - a replica whose
     // replay is paused, as Step 3 pauses the real one. Otherwise the replica is the primary's own
     // store: a replica that is never behind, which is what every test before P12 assumes.
-    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryPaymentService payments) {
+    // P12c Step 3: a booking runs the saga, on the same store, keys and card company, with saga_runs and the
+    // front desk in memory too.
+    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card) {
         Stats stats = new Stats();
-        BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), payments, new EmailNotificationSender());
+        InMemoryFrontDesk desk = new InMemoryFrontDesk();
+        BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), desk, new EmailNotificationSender());
         BookingService replica = replicaIsBehind
-            ? new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), payments, new EmailNotificationSender())
+            ? new BookingService(ROOMS, new CountingReservationStore(new InMemoryReservationStore(), stats), desk, new EmailNotificationSender())
             : service;
         InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); // one store for the whole test, as one table serves a whole run
-        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS,
+        InMemorySagaLog runs = new InMemorySagaLog();
+        AvailabilityCache cache = new AvailabilityCache(new InMemoryKeyValueStore());
+        BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)), card,
+            chargeRequest -> { }, cache::invalidate);
+        return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, saga,
             work -> work.apply(service, keys), // a list in memory has nothing to save at the end of a request
             (wanted, work) -> new ReadAnswer(work.apply(wanted == ReadFrom.PRIMARY ? service : replica), wanted),
             new ReadYourWrites(clock, Duration.ofSeconds(5)),
-            stats, new AvailabilityCache(new InMemoryKeyValueStore()))).build();
+            stats, cache)).build();
     }
 
     // A clock the test moves by hand, for the read-your-writes window.
@@ -221,17 +233,21 @@ class ApiTests {
         InMemoryReservationStore rows = new InMemoryReservationStore();
         Stats stats = new Stats();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(rows, stats),
-                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), new EmailNotificationSender(), 300);
+                new InMemoryFrontDesk(), new EmailNotificationSender(), 300);
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore();
+        InMemorySagaLog runs = new InMemorySagaLog();
+        BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)),
+                new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES));
 
-        // Two threads, both inside the gap between the check and the save.
+        // Two threads, both inside the gap between the check and the save of the hold.
         var maya = CompletableFuture.supplyAsync(
-                () -> service.reserve(new Guest("Maya", "maya@example.com"), ROOMS.get(0), NOV_12_14));
+                () -> saga.book(new Guest("Maya", "maya@example.com"), ROOMS.get(0), NOV_12_14));
         var omar = CompletableFuture.supplyAsync(
-                () -> service.reserve(new Guest("Omar", "omar@example.com"), ROOMS.get(0), NOV_12_14));
+                () -> saga.book(new Guest("Omar", "omar@example.com"), ROOMS.get(0), NOV_12_14));
 
         var outcomes = Stream.of(maya.join(), omar.join())
-                .map(BookingResult::outcome).sorted().toList();
-        assertEquals(List.of("Accepted", "Unavailable"), outcomes);
+                .map(answer -> answer.toString().split(" ")[0]).sorted().toList();
+        assertEquals(List.of("Booked", "Unavailable"), outcomes);
         assertEquals(1, rows.countConfirmed(ROOMS.get(0), NOV_12_14));
     }
 
@@ -473,30 +489,34 @@ class ApiTests {
     }
 
     // ---------------------------------------------------------------- P12b: a deposit with every booking
-    // A booking takes 120 EUR a night from the guest's account, or is not made.
+    // A booking takes 120 EUR a night from the guest's card, or is not made. P12c: the card company takes it,
+    // under the charge id c-R101 the saga made.
     @Test
     void a_booking_takes_the_deposit() throws Exception {
-        InMemoryPaymentService payments = new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES);
-        MockMvc app = newApp(new InMemoryReservationStore(), payments);
+        InMemoryCardCompany card = new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES);
+        MockMvc app = newApp(new InMemoryReservationStore(), card);
         // R7, 12-14 November: two nights.
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA))
             .andExpect(status().isCreated());
-        assertEquals(Map.of("R101", BigDecimal.valueOf(240)), payments.taken());
-        assertEquals(BigDecimal.valueOf(260), payments.balances().get("maya@example.com"), "500 - 240");
+        assertEquals(Map.of("c-R101", new InMemoryCardCompany.Decision("charge", BigDecimal.valueOf(240))), card.charges());
+        assertEquals(BigDecimal.valueOf(260), card.balances().get("maya@example.com"), "500 - 240");
     }
 
+    // P12c: the hold was written before the card company said no, so the reservation is there - Cancelled,
+    // its room let go - rather than never written.
     @Test
     void a_declined_deposit_books_nothing() throws Exception {
         InMemoryReservationStore store = new InMemoryReservationStore();
-        InMemoryPaymentService payments = new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES);
-        MockMvc app = newApp(store, payments);
+        InMemoryCardCompany card = new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES);
+        MockMvc app = newApp(store, card);
         // Ali has 100 EUR in his account; two nights cost 240.
         app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON)
                 .content(MAYA.replace("\"guestName\":\"Maya\",\"guestEmail\":\"maya@example.com\"",
                     "\"guestName\":\"Ali\",\"guestEmail\":\"ali@example.com\"")))
             .andExpect(status().isPaymentRequired())
             .andExpect(jsonPath("$.title").value("DepositDeclined"));
-        assertEquals(0, store.count(), "no booking was saved");
-        assertEquals(BigDecimal.valueOf(100), payments.balances().get("ali@example.com"), "and no money was taken");
+        assertEquals(ReservationStatus.CANCELLED, store.find("R101").status(), "the held room was let go");
+        assertEquals(0, store.countConfirmed(ROOMS.get(0), NOV_12_14), "so nothing holds it");
+        assertEquals(BigDecimal.valueOf(100), card.balances().get("ali@example.com"), "and no money was taken");
     }
 }

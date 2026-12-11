@@ -2,7 +2,12 @@ package hotelbooking;
 
 import hotelbooking.reservations.BookingService;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
-import hotelbooking.payments.internal.InMemoryPaymentService;
+import hotelbooking.api.BookingSaga;
+import hotelbooking.api.BookingSaga.HotelWork;
+import hotelbooking.api.InMemorySagaLog;
+import hotelbooking.payments.internal.InMemoryCardCompany;
+import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
+import hotelbooking.rooms.internal.InMemoryFrontDesk;
 
 import hotelbooking.notifications.internal.SmsNotificationSender;
 
@@ -18,9 +23,9 @@ public class BookingNotificationTests {
     @Test
     public void one_confirmation_per_accepted_booking() {
         Fixture fixture = newService(false);
-        fixture.service().reserve(MAYA, R7, nov(12, 14));
-        fixture.service().reserve(OMAR, R7, nov(13, 15));
-        fixture.service().reserve(NORA, R7, nov(14, 16));
+        fixture.book(MAYA, R7, nov(12, 14));
+        fixture.book(OMAR, R7, nov(13, 15));
+        fixture.book(NORA, R7, nov(14, 16));
         assertEquals(List.of("R101", "R102"), fixture.sender().sent());
     }
 
@@ -30,7 +35,7 @@ public class BookingNotificationTests {
     public void a_confirmation_that_cannot_be_written_fails_the_booking() {
         Fixture fixture = newService(true);
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> fixture.service().reserve(MAYA, R7, nov(12, 14)));
+                () -> fixture.book(MAYA, R7, nov(12, 14)));
         assertEquals("The mail server is down.", failure.getMessage());
         assertTrue(fixture.sender().sent().isEmpty());
     }
@@ -38,9 +43,11 @@ public class BookingNotificationTests {
     @Test
     public void sms_confirmations_need_no_change_to_BookingService() {
         SmsNotificationSender sms = new SmsNotificationSender();
-        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(),
-                new InMemoryPaymentService(InMemoryPaymentService.STARTING_BALANCES), sms);
-        service.reserve(MAYA, R7, nov(12, 14));
+        BookingService service = new BookingService(List.of(R7, R8), new InMemoryReservationStore(), new InMemoryFrontDesk(), sms);
+        InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore();
+        InMemorySagaLog runs = new InMemorySagaLog();
+        new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)),
+                new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES)).book(MAYA, R7, nov(12, 14));
         assertEquals(1, sms.sent());
     }
 }

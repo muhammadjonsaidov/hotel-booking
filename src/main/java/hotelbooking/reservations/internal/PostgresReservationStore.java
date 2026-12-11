@@ -87,7 +87,7 @@ public class PostgresReservationStore implements ReservationStore {
                     insert.setString(4, reservation.room().number());
                     insert.setObject(5, reservation.stay().checkIn());
                     insert.setObject(6, reservation.stay().checkOut());
-                    insert.setString(7, statusName(reservation.status()));
+                    insert.setString(7, reservation.status().text());
                     insert.executeUpdate(); // INSERT now: the constraint answers here, not at the end of the request
                     connection.releaseSavepoint(savepoint);
                     return false;
@@ -103,7 +103,7 @@ public class PostgresReservationStore implements ReservationStore {
             // Remember that the booking was refused, so the unit of work rolls back rather than commits.
             refused = true;
             throw new OverlapRejectedException(
-                    reservation.room().number() + " already has a confirmed reservation for these nights.");
+                    reservation.room().number() + " already has a reservation holding these nights.");
         }
     }
 
@@ -118,17 +118,18 @@ public class PostgresReservationStore implements ReservationStore {
         ReservationRow row = db.find(ReservationRow.class, id);
         if (row == null) return null;
         Room room = rooms.stream().filter(candidate -> candidate.number().equals(row.room)).findFirst().orElseThrow();
-        Reservation reservation = new Reservation(row.id, new Guest(row.guestName, row.guestEmail), room, new DateRange(row.checkIn, row.checkOut));
-        if (row.status.equals("Cancelled")) reservation.cancel();
+        Reservation reservation = new Reservation(row.id, new Guest(row.guestName, row.guestEmail), room,
+            new DateRange(row.checkIn, row.checkOut), ReservationStatus.fromText(row.status));
         loaded.put(row, reservation);
         return reservation;
     }
 
-    // Confirmed reservations of this room that share at least one night with the stay.
+    // Reservations that hold this room - P12c: Pending as well as Confirmed, the semantic lock - and share
+    // at least one night with the stay.
     @Override
     public int countConfirmed(Room room, DateRange stay) {
         return db.createQuery("""
-                SELECT count(r) FROM ReservationRow r WHERE r.room = :room AND r.status = 'Confirmed'
+                SELECT count(r) FROM ReservationRow r WHERE r.room = :room AND r.status IN ('Pending', 'Confirmed')
                 AND r.checkIn < :checkOut AND :checkIn < r.checkOut""", Long.class)
             .setParameter("room", room.number())
             .setParameter("checkIn", stay.checkIn())
@@ -138,12 +139,7 @@ public class PostgresReservationStore implements ReservationStore {
 
     // The end of the request: copy each loaded reservation's status to its row; JPA writes what changed.
     public void saveChanges() {
-        loaded.forEach((row, reservation) -> row.status = statusName(reservation.status()));
+        loaded.forEach((row, reservation) -> row.status = reservation.status().text());
         db.flush();
-    }
-
-    // The status as the reservations table writes it: Confirmed or Cancelled.
-    private static String statusName(ReservationStatus status) {
-        return status == ReservationStatus.CONFIRMED ? "Confirmed" : "Cancelled";
     }
 }
