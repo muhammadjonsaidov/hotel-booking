@@ -29,3 +29,11 @@ Straight after the burst, `replay_lag` still showed 18 ms, a figure about the la
 So a read sent to the replica within about 60 ms of a large write can miss it, and a read within a millisecond or two of a single booking can too.
 
 **Right after a large write I would trust `bytes_behind`.** It is the distance between the primary's newest position in the log and the position the replica has applied, measured at that moment. `replay_lag` still describes an older change, and showed 18 ms while the replica was 25 MB behind.
+
+## When the replica stops
+
+**Experiment 1, the replica as built (asynchronous):** stopping it cost no booking anything. `nora-r7.json` was booked as R103 (201 in 0.08 s), and the booking page fell back to the primary (`Hotel-Read-From: primary`), each read paying about 1 s, the replica pool's connection timeout, before the primary answered.
+
+**Experiment 2, every commit waiting for the replica (`synchronous_commit = remote_apply`):** stopping it stopped the bookings. `ali-r7.json` got no answer (`000` after curl's 10 s), its COMMIT sat in `SyncRep` on the primary with Ali's booking invisible (0), and the moment the replica was started again R105 became real. Ali has a booking, and even a confirmation email, that his phone was never told about.
+
+Details: with the wait on, `nora-r8.json` (R104) could be read from the replica straight away with no cookie. On this laptop a single-row commit took 0.21–0.34 ms without waiting, 0.33–0.42 ms waiting until the replica had it on disk (`on`) and 0.32–0.35 ms waiting until it had applied it (`remote_apply`), measured with psql's `\timing`; between two machines the wait would add a network round trip to every booking. The primary was put back to not waiting (`sync_state = async`).
