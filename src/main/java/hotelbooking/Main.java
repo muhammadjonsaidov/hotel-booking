@@ -106,7 +106,7 @@ public class Main {
                 Integer.parseInt(System.getenv().getOrDefault("HOTEL_QUEUE_CAPACITY", "10")),
                 Integer.parseInt(System.getenv().getOrDefault("HOTEL_WORKERS", "1")));
         // P10 Step 6: drain the queue before the worker stops, so a polite shutdown (Ctrl+C, a normal
-        // deploy) owes nobody an email. Nothing here helps with kill -9: see docs/queue-trace.md.
+        // deploy) owes nobody an email. Nothing here helps with kill -9: see docs/measurements/queue-trace.md.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             var before = notifications.counts();
             System.out.println("Stopping the app with " + before.accepted() + " confirmations accepted and "

@@ -1,21 +1,138 @@
 # Hotel Booking
 
-A Java command-line hotel booking app organised as a modular monolith. It searches available rooms, accepts reservations, rejects overlapping stays, and cancels bookings while keeping their history.
+A small hotel booking system, built step by step to show how a real backend stays correct as it grows: from an in-memory console program to a Spring Boot HTTP API on PostgreSQL, with a Redis cache, a background email queue, safe retries and a read replica.
 
-## Run locally
+Guests search for free rooms, book a stay, read their booking and cancel it. Underneath, the app guarantees that a room is never sold twice, even with several app instances running at once.
 
-Use JDK 25, the Java version used to verify this project. The Gradle wrapper is included; the first build needs internet access to download Gradle and test dependencies.
+**Contents:** [Quick start](#quick-start) · [What the app does](#what-the-app-does) · [HTTP API](#http-api) · [Architecture](#architecture) · [Guarantees and how they are kept](#guarantees-and-how-they-are-kept) · [Configuration](#configuration) · [Demos and tools](#demos-and-tools) · [Tests](#tests) · [Documentation](#documentation) · [How the project grew](#how-the-project-grew)
+
+## Quick start
+
+You need **JDK 25** and **Docker**. The Gradle wrapper is included; the first build downloads Gradle and the dependencies.
 
 ```sh
-./gradlew test
-docker compose up -d --wait     # PostgreSQL 18 (rooms and reservations), its read replica on 5433, and Redis 8 (search cache)
-./gradlew bootRun               # the web app on http://localhost:5080 (contract: /openapi.yaml)
-./gradlew run --args="--demo"   # the console demo
+./gradlew test                    # 31 checks, no Docker needed
+docker compose up -d --wait       # PostgreSQL, its read replica and Redis
+./gradlew bootRun                 # the web app on http://localhost:5080
+```
+
+Then try it:
+
+```sh
+curl "localhost:5080/rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14"
+curl -i -X POST localhost:5080/reservations -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: my-first-booking' --data @docs/requests/maya-r7.json
+curl -i localhost:5080/reservations/R101
 ```
 
 On Windows, use `gradlew.bat` instead of `./gradlew`.
 
-The demo prints:
+**Stopping and resetting.** `docker compose down` stops the databases and keeps their data. `docker compose down -v` deletes it too, so `db/init.sql` runs again on the next start.
+
+## What the app does
+
+The hotel has two rooms, R7 (Standard) and R8 (Deluxe). These rules hold everywhere:
+
+- **A stay includes check-in and excludes check-out.** 12–14 November occupies the nights of the 12th and 13th, so another guest can arrive on the 14th.
+- **Check-out must be after check-in.** Anything else is `InvalidDates`.
+- **A room can have only one Confirmed reservation per night.** An overlapping booking is `Unavailable`.
+- **A booking gets an id** such as `R101`, and the guest can read it back.
+- **Cancelling keeps the history.** The reservation becomes Cancelled and its nights are free again.
+- **A failed confirmation never undoes a booking.** The booking stays saved and Accepted, with `notificationFailed: true`.
+- **A booking can be retried safely.** Send the same `Idempotency-Key` on every attempt and at most one booking is made.
+
+## HTTP API
+
+The full contract is [docs/openapi.yaml](docs/openapi.yaml), which the running app also serves at `/openapi.yaml`. Every error is a problem details object with `title`, `status` and `detail`. Clients should compare the `title`.
+
+| Request | Purpose | Answers |
+| --- | --- | --- |
+| `GET /rooms/availability?checkIn=&checkOut=[&limit=&after=]` | Free rooms for a stay, in pages | `200`, `400 InvalidDates / InvalidRequest` |
+| `POST /reservations` | Book a stay. Optional `Idempotency-Key` header | `201`, `400`, `409 Unavailable`, `422 IdempotencyKeyReused` |
+| `GET /reservations/{id}` | The guest's booking page: Confirmed or Cancelled | `200`, `404 NotFound` |
+| `DELETE /reservations/{id}` | Cancel a Confirmed reservation | `204`, `404 NotFound` |
+| `GET /stats` | Counters: searches, database queries, cache hits and misses, email queue | `200` |
+
+Two headers explain where an answer came from:
+
+- **`Hotel-Read-From: replica | primary`** says which database answered a read.
+- **`Set-Cookie: hotel-wrote-at=…`** is sent after a booking or cancel. While that cookie is younger than 5 seconds, that client's reads go to the primary.
+
+## Architecture
+
+### One program, four modules
+
+The app is a **modular monolith** ([ADR-001](docs/adr/adr-001-modular-monolith.md)): one deployable program whose code is split into business modules. Each module has a public contract, and its implementations live in an `internal` package. ArchUnit tests enforce the boundaries.
+
+| Module | Public contract | Internal implementation |
+| --- | --- | --- |
+| Rooms | `Room`, `RoomCatalog` | `InMemoryRoomCatalog` |
+| Reservations | `BookingService`, booking result and domain types, `ReservationStore`, `IdempotencyStore`, `KeyClaim` | In-memory and PostgreSQL stores for reservations and idempotency keys |
+| Payments | `PaymentService`, `PaymentStatus` | `SimulatedPaymentService` (`PAID` for a positive amount, else `DECLINED`; booking does not call it yet) |
+| Notifications | `Confirmation`, `NotificationSender`, `CountingNotificationSender`, `NotificationCounts` | Simulated email and SMS senders, the bounded `QueuedNotificationSender` |
+
+```text
+src/main/java/hotelbooking/
+├── Main.java          wires the modules, databases and cache together
+├── api/               HTTP layer: HotelApi, AvailabilityCache, ReadYourWrites, Retry
+├── rooms/
+│   └── internal/
+├── reservations/
+│   └── internal/
+├── payments/
+│   └── internal/
+└── notifications/
+    └── internal/
+```
+
+Reservations uses only the other modules' public contracts. Notifications receives its own five-field `Confirmation` message: reservation id, guest email, room number, check-in and check-out.
+
+### Where the data lives
+
+| Component | Port | Holds | If it is lost |
+| --- | --- | --- | --- |
+| PostgreSQL primary (`db`) | 5432 | Rooms, reservations, idempotency keys: the source of truth | Bookings are lost. It is the only component that must survive. |
+| PostgreSQL replica (`replica`) | 5433 | A streaming copy of the primary, read-only and a moment behind | Reads fall back to the primary. Bookings never need it. |
+| Redis (`cache`) | 6379 | Copies of search answers, for 30 seconds | Searches go to the database. Nothing is lost. |
+| In-memory email queue | — | Up to 10 confirmation emails waiting to be sent | A clean stop drains it. A killed process loses what was waiting. |
+
+The console demo and race use in-memory lists that are gone when the process exits. The email and SMS senders are simulated counters.
+
+## Guarantees and how they are kept
+
+| Guarantee | How | Decision |
+| --- | --- | --- |
+| **A room is never sold twice**, even across app instances | The exclusion constraint `reservations_no_overlap` in `db/init.sql` refuses a second Confirmed reservation for the same room and night, whatever code sends it. The app's own pre-check answers the ordinary case, and the constraint's refusal also becomes `409 Unavailable`. | [ADR-003](docs/adr/adr-003-booking-concurrency.md) |
+| **Searches are fast and a moment old at most** | Cache-aside in Redis with a 30 s TTL. Every booking and cancel raises a version that is part of the cache key, so older copies become unreachable. Booking itself never reads the cache. | [ADR-002](docs/adr/adr-002-cache-availability.md) |
+| **A slow mail server never slows a booking** | The confirmation goes onto a bounded queue (10 jobs, one worker) and the booking answers in milliseconds. A full queue refuses the email and counts it, and the booking still succeeds. Stopping the app (Ctrl+C or SIGTERM) drains the queue first. | [ADR-004](docs/adr/adr-004-notification-concurrency.md) |
+| **A retried booking books once** | The `Idempotency-Key` is claimed in the same transaction as the booking. A repeat with the same body answers `201` with the reservation already made; the same key on a different booking answers `422`. Keys are kept 24 hours and cleaned up hourly. `Retry` gives clients backoff, full jitter and a deadline. | [ADR-005](docs/adr/adr-005-idempotent-booking.md) |
+| **Reads scale without hiding a guest's own change** | The booking page and cache-missing searches read the replica. For 5 seconds after a client writes, its reads go to the primary. A search the replica answers within 5 seconds of any write is not cached. A replica that refuses connections (1 s) or stops answering (3 s) is skipped for 5 seconds. | [ADR-006](docs/adr/adr-006-read-replica.md) |
+
+## Configuration
+
+Every setting is an environment variable with a sensible default.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `HOTEL_PORT` | `5080` | The web app's port |
+| `HOTEL_DB_PORT` | `5432` | PostgreSQL primary |
+| `HOTEL_REPLICA_PORT` | `5433` | PostgreSQL replica |
+| `HOTEL_REDIS_PORT` | `6379` | Redis |
+| `HOTEL_READ_YOUR_WRITES_SECONDS` | `5` | How long a client's reads stay on the primary after it writes |
+| `HOTEL_QUEUE_CAPACITY` | `10` | How many emails the queue holds |
+| `HOTEL_WORKERS` | `1` | How many threads send emails |
+| `HOTEL_EMAIL_SECONDS` | `0` | Simulated time to send one email. `1` behaves like a real mail server. |
+| `HOTEL_SLOW_STEP` | `0` | Seconds to pause between checking and saving a booking, to expose races |
+
+## Demos and tools
+
+### Console demo
+
+```sh
+./gradlew run --args="--demo"
+```
+
+It prints:
 
 ```text
 Free rooms 12-14 Nov: R7, R8
@@ -29,26 +146,13 @@ Free rooms 12-14 Nov: R7, R8
 Confirmation emails sent: 2
 ```
 
-## Booking behavior
+### The booking race
 
-- Stays include the check-in date and exclude the check-out date: 12–14 November occupies the nights of the 12th and 13th, so another guest can arrive on the 14th.
-- Check-out must be after check-in; invalid dates return `InvalidDates`.
-- An overlapping Confirmed reservation for the same room returns `Unavailable` when requests run sequentially.
-- Accepted bookings return a reservation id, such as `Accepted R101`, and can be looked up by id in the store.
-- Cancellation keeps the reservation as Cancelled and frees its nights.
-- Notification failure keeps the booking saved and Accepted, with `notificationFailed` set to `true`.
-- A booking can be retried safely over HTTP. The client sends an `Idempotency-Key` header, made once per booking and sent unchanged on every attempt. A repeat with the same key and body answers `201` with the reservation already made and books nothing; the same key with a different booking answers `422 IdempotencyKeyReused`. Without the header, POST /reservations behaves as before.
-- `GET /reservations/{id}` is the guest's booking page: the reservation, Confirmed or Cancelled, or 404. It and a search that misses the cache read the replica, which may be a moment behind; for 5 seconds after a client books or cancels (the `hotel-wrote-at` cookie) its reads go to the primary, so a guest always sees her own change. Every read that reached a database says which one answered in `Hotel-Read-From`.
-
-The web app keeps rooms and reservations in PostgreSQL, so bookings survive a restart. A second PostgreSQL, the replica on port 5433 (`HOTEL_REPLICA_PORT`), copies every change a moment later and answers the reads that may be a moment old; if it is stopped or stops answering (3 s), those reads fall back to the primary, and skip it for the next 5 seconds; bookings never need it. A search the replica answered within 5 seconds of a booking or cancel is not kept in the cache. Idempotency keys are deleted after 24 hours, at start-up and then every hour. `HOTEL_READ_YOUR_WRITES_SECONDS` changes the 5-second window. The data on both survives `docker compose down`; `docker compose down -v` deletes it and runs `db/init.sql` again on the next start; the console demo and race still use in-memory lists that are lost when the process exits. Email and SMS senders are simulated counters. In the web app the confirmation email goes onto a bounded in-memory queue (10 jobs, one background worker), so a booking answers in milliseconds even when the sender is slow; when the queue is full the email is refused and counted, and the booking still succeeds. `HOTEL_EMAIL_SECONDS=1` makes the sender as slow as a real mail server; `HOTEL_QUEUE_CAPACITY` and `HOTEL_WORKERS` size the queue. `GET /stats` publishes `notificationsAccepted`, `notificationsRejected`, `notificationsCompleted` and `notificationsQueued`, and stopping the app (Ctrl+C or SIGTERM) drains the queue first. `java tools/Burst.java` sends thirty bookings to watch it. The payment simulation returns `PAID` for positive amounts and `DECLINED` for zero or negative amounts; booking does not call it yet.
-
-## Demonstrate the booking race
+In the console, the race pauses between checking availability and saving, so Maya and Omar both see R7 as free. The in-memory store checks again and saves under one lock, so only one of them gets it:
 
 ```sh
 ./gradlew run --args="--race"
 ```
-
-The console race pauses between checking availability and saving, so Maya and Omar both see R7 as free. The in-memory store checks again and saves under one lock, so only one of them gets it:
 
 ```text
 Maya and Omar both book R7 for 12-14 Nov at the same moment...
@@ -58,82 +162,72 @@ Confirmed reservations for R7 on 12-14 Nov: 1
 Only one guest has R7.
 ```
 
-The web app is protected by PostgreSQL itself, so the rule also holds across several instances. The exclusion constraint `reservations_no_overlap` in `db/init.sql` refuses a second Confirmed reservation for the same room and night, whatever code sends it. Reproduce the race over HTTP with two instances:
+Over HTTP, the same race with two app instances on one database shows PostgreSQL holding the rule:
 
 ```sh
-./gradlew bootJar                                                                  # build once
-HOTEL_SLOW_STEP=1 java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar                   # terminal 1: pauses 1 s between check and save
-HOTEL_SLOW_STEP=1 HOTEL_PORT=5081 java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar   # terminal 2: a second instance, same database
-java tools/RaceHttp.java http://localhost:5081                                     # terminal 3: one 201 Created and one 409 Conflict
+./gradlew bootJar                                                                        # build once
+HOTEL_SLOW_STEP=1 java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar                    # terminal 1
+HOTEL_SLOW_STEP=1 HOTEL_PORT=5081 java -jar build/libs/hotel-booking-1.0-SNAPSHOT.jar    # terminal 2
+java tools/RaceHttp.java http://localhost:5081                                           # terminal 3: one 201, one 409
 ```
 
-The pre-check still answers the ordinary case; the constraint's refusal is mapped to the same `409 Unavailable`. [docs/interleaving.md](docs/interleaving.md) has the statement-by-statement trace and the four repairs that were compared.
+[docs/measurements/interleaving.md](docs/measurements/interleaving.md) traces it statement by statement.
 
-## Module structure
+### Load tools (run while the app is up)
 
-The app is one program with four business modules. Each has a public contract and an `internal` package for implementations.
+| Command | What it shows |
+| --- | --- |
+| `java tools/Measure.java [checkIn checkOut]` | 1,000 searches in a row: their timing, and the database queries and cache hits from `/stats` |
+| `java tools/Burst.java` | 30 bookings as fast as possible, then the email queue's counters |
+| `java tools/RaceHttp.java [url]` | Two simultaneous bookings for the same room and nights |
 
-| Module | Public contract | Internal implementation |
+## Tests
+
+`./gradlew test` runs 31 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+
+| Suite | Tests | Covers |
 | --- | --- | --- |
-| Rooms | `Room`, `RoomCatalog` | `InMemoryRoomCatalog` |
-| Reservations | Booking service, result, domain types, `ReservationStore`, `IdempotencyStore` and `KeyClaim` | In-memory and PostgreSQL reservation and idempotency-key stores |
-| Payments | `PaymentService`, `PaymentStatus` | `SimulatedPaymentService` |
-| Notifications | `Confirmation`, `NotificationSender`, `CountingNotificationSender`, `NotificationCounts` | Email and SMS senders, the bounded `QueuedNotificationSender` |
+| `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation |
+| `BookingNotificationTests` | 3 | Confirmation ids, failure handling, SMS |
+| `ArchitectureTests` | 3 | Module boundaries: Reservations uses no other module's internals; Rooms depends on no module; Payments and Notifications do not depend on Reservations |
+| `ApiTests` | 20 | The HTTP API through MockMvc, with in-memory stores (see below) |
 
-`Main` creates the concrete implementations and connects them. Reservations uses the other modules’ public contracts. Notifications receives its own five-field `Confirmation` message: reservation id, guest email, room number, check-in and check-out.
+The `ApiTests`, grouped by concern:
 
-```text
-src/main/java/hotelbooking/
-├── Main.java
-├── rooms/
-│   └── internal/
-├── reservations/
-│   └── internal/
-├── payments/
-│   └── internal/
-└── notifications/
-    └── internal/
-```
+- **API basics (6):** search, booking and conflict, invalid dates, cancelling twice, a cache hit, and cache invalidation after a booking and a cancel.
+- **Concurrency (2):** two simultaneous bookings leave one reservation, and the store refuses an overlapping save even without the pre-check.
+- **Email queue (3):** handing over a slow email is immediate, a burst larger than the queue is refused and counted, and a drained shutdown finishes everything it accepted.
+- **Safe retries (4):** the same key twice makes one booking with the same id, the same key on a different request answers 422, two keys make two bookings, and the retry helper stops at its deadline.
+- **Read replica (5), with a replica that can be made to fall behind:** a booking can be read back, a guest sees their own booking while the replica is behind, a client that has not written reads the replica, reads return to the replica after the 5-second window, and a search the replica answered just after a booking is not cached.
 
-## Verification
+The architecture rules were proven to bite: making `BookingService` reference the internal email sender failed the expected rule while the behaviour tests still passed.
 
-`./gradlew test` runs 31 checks:
+## Documentation
 
-- `BookingServiceTests`: five tests for acceptance, overlap refusal, adjacent stays, invalid dates and cancellation.
-- `BookingNotificationTests`: three tests for confirmation ids, failure handling and SMS.
-- `ArchitectureTests`: three ArchUnit rules enforcing module dependencies.
-- `ApiTests`: twenty tests. Six go through MockMvc with the in-memory store and a map-backed cache: search, booking and conflict, invalid dates, cancel twice, a cache hit, and invalidation after a booking and a cancel. Two cover concurrency: two bookings at the same moment leave one reservation, and the store refuses an overlapping save even without the pre-check. Three cover the notification queue: handing over a slow email is immediate, a burst larger than the bound is refused and counted, and a drained shutdown finishes everything it accepted. Four cover safe retries: the same key twice makes one booking and returns the same id, the same key on a different request answers 422, two different keys make two bookings, and the retry helper stops at its deadline. Four cover the read replica, with a test app whose replica can be made to fall behind: a booking can be read back, a guest sees her own booking while the replica is behind, someone who has not written reads the replica, her reads go back to the replica when the 5-second window ends, and a search the replica answered just after a booking is not kept in the cache.
+The [documentation index](docs/README.md) describes every document. In short:
 
-The architecture rules prevent Reservations from depending on other modules’ internals, prevent Rooms from depending on other modules, and prevent Payments and Notifications from depending on Reservations. Test code is excluded from those dependency checks.
+| Folder | What you find |
+| --- | --- |
+| [`docs/design/`](docs/design) | Requirements, quality scenarios, business contexts and the running design notes |
+| [`docs/adr/`](docs/adr) | Six architecture decision records, each with its context, consequences and rejected options |
+| [`docs/measurements/`](docs/measurements) | Capacity estimate, API check, cache experiment, race interleaving, queue trace, replica lag |
+| [`docs/notes/`](docs/notes) | Lecture notes behind the decisions |
+| [`docs/activitysheets/`](docs/activitysheets) | The original session tasks, P03 to P12 |
 
-The boundary checker was verified by temporarily making `BookingService` reference the internal email sender: the expected architecture rule failed while the eight behavior tests passed. The forbidden reference was removed, restoring all 11 passing checks.
+Plus the [API contract](docs/openapi.yaml), [diagrams](docs/diagrams.drawio) (open in draw.io) and sample [request bodies](docs/requests).
 
-The HTML test report is available at `build/reports/tests/test/index.html` after a test run.
+## How the project grew
 
-## Design documents
-
-- [Requirements](docs/requirements.md): booking rules and verification examples.
-- [Design notes](docs/design-notes.md): method responsibilities, booking traces, refactoring results and module verification.
-- [Quality scenarios](docs/quality-scenarios.md): stakeholders and measurable quality targets; planned targets are distinguished from existing checks.
-- [Business contexts](docs/contexts.md): hotel vocabulary, rule ownership and boundary contracts.
-- [Architecture decision](docs/adr-001-modular-monolith.md): why the app uses a modular monolith and when to reconsider that choice.
-- [Cache decision](docs/adr-002-cache-availability.md): why only the free-room search is cached in Redis, and why booking never reads the cache.
-- [Concurrency decision](docs/adr-003-booking-concurrency.md) and [interleaving](docs/interleaving.md): why the booking rule is enforced by a PostgreSQL exclusion constraint, and what the rejected repairs cost.
-- [Notification decision](docs/adr-004-notification-concurrency.md) and [queue trace](docs/queue-trace.md): why confirmation emails go through a bounded queue, the measurements before and after, and what a killed process still loses.
-- [Idempotency decision](docs/adr-005-idempotent-booking.md): why a booking carries an `Idempotency-Key` claimed in the booking's own transaction, what a repeat and a reused key are answered, what the keys cost (24 hours, a cleanup job), and how clients retry (`Retry`: backoff, full jitter, a deadline).
-- [Read replica decision](docs/adr-006-read-replica.md) and [replica lag](docs/replica-lag.md): which reads go to the replica and which to the primary, the 5-second read-your-writes window and the lag behind it, the stale search the cache can keep for 30 seconds, and what stopping the replica did with and without synchronous commit.
-- [API contract](docs/openapi.yaml), [capacity estimate](docs/capacity.md), [API check](docs/api-check.md) and [cache experiment](docs/cache-experiment.md): the HTTP API, its expected load, its verified answers against PostgreSQL, and the search measured with and without the cache (`java tools/Measure.java` while the app runs).
-- [Diagrams](docs/diagrams.drawio): open in draw.io; the Context map and Modules pages show business ownership and module dependencies.
-
-## Development progression
-
-1. Built the in-memory booking model, documented requirements and demonstrated the check-then-save race.
-2. Added behavior tests, extracted storage and notification interfaces, and introduced failure reporting and SMS support.
-3. Defined four business contexts, a shared vocabulary, quality scenarios, rule ownership and boundary contracts.
-4. Moved the code into four modules, introduced the room catalog and Confirmation message, added simulated payments, and enforced dependencies with architecture tests.
-5. Put the app behind a Spring Boot HTTP API with an OpenAPI contract and API tests, and moved rooms and reservations into PostgreSQL.
-6. Measured the search, cached it in Redis with a 30-second TTL and version-based invalidation, and recorded the cache decision in ADR-002.
-7. Reproduced the double booking across two instances, compared four repairs with measurements, enforced the booking rule with a PostgreSQL exclusion constraint, and recorded the decision in ADR-003.
-8. Took the confirmation email out of the booking request onto a bounded queue with a background worker, counted what it accepts, refuses and completes, drained it on shutdown, and recorded the decision and its accepted losses in ADR-004.
-9. Made a booking safe to retry: an `Idempotency-Key` claimed in the same transaction as the booking, the first answer returned to a repeat, 422 for a key reused on a different request, a retry helper with backoff, full jitter and a deadline, and the decision recorded in ADR-005.
-10. Added a streaming read replica, measured how far behind it runs, sent the booking page and cache-missing searches to it with a cookie that keeps a guest's own reads on the primary for 5 seconds, stopped it with and without synchronous commit, and recorded the decision in ADR-006.
+| Step | Session | What was added | Decision |
+| --- | --- | --- | --- |
+| 1 | P03 | In-memory booking model and requirements; the check-then-save race demonstrated | — |
+| 2 | P04 | Behaviour tests, storage and notification interfaces, failure reporting, SMS | — |
+| 3 | P05 | Four business contexts, a shared vocabulary, quality scenarios, rule ownership, boundary contracts | — |
+| 4 | P06 | Code moved into four modules, room catalog, `Confirmation` message, simulated payments, architecture tests | ADR-001 |
+| 5 | P07 | Spring Boot HTTP API with an OpenAPI contract and API tests; rooms and reservations in PostgreSQL | — |
+| 6 | P08 | The search measured, then cached in Redis with a 30 s TTL and version-based invalidation | ADR-002 |
+| 7 | P09 | The double booking reproduced across two instances, four repairs compared, exclusion constraint added | ADR-003 |
+| 8 | P10 | Confirmation email moved onto a bounded queue with a background worker, counters and a draining shutdown | ADR-004 |
+| 9 | P11 | Safe retries: `Idempotency-Key` in the booking's transaction, 422 for a reused key, a retry helper | ADR-005 |
+| 10 | P12 | A streaming read replica, its lag measured, read-your-writes for 5 s, the replica stopped with and without synchronous commit | ADR-006 |
+| — | After P12 | Stale replica answers kept out of the cache, hourly key cleanup, replica read timeout and rest period | ADR-005, ADR-006 |

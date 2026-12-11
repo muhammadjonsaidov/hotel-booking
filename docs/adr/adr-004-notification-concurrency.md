@@ -6,7 +6,7 @@ Extends ADR-003 (the booking rule in the database); supersedes nothing.
 
 ## Context
 
-The confirmation email was sent inside the booking request. With a sender as slow as a real mail server (`HOTEL_EMAIL_SECONDS=1`), one booking took 1.11 s, and thirty bookings one after another took 30.6 s, although each booking's real work is three database questions and a few milliseconds (`docs/queue-trace.md`). The guest waited a second for a room that was already theirs from the moment the reservation committed, and a mail-server outage would have become a booking outage.
+The confirmation email was sent inside the booking request. With a sender as slow as a real mail server (`HOTEL_EMAIL_SECONDS=1`), one booking took 1.11 s, and thirty bookings one after another took 30.6 s, although each booking's real work is three database questions and a few milliseconds (`docs/measurements/queue-trace.md`). The guest waited a second for a room that was already theirs from the moment the reservation committed, and a mail-server outage would have become a booking outage.
 
 Taking the email out of the request needs somewhere to put it. The first answer, a queue with no real limit (`HOTEL_QUEUE_CAPACITY=10000`), answered all thirty bookings in 0.3 s but left 29 emails in memory behind a worker that sends one a second, with nothing refusing them. A burst of thirty thousand would have been accepted the same way, until the process ran out of memory and took the bookings down with the emails.
 

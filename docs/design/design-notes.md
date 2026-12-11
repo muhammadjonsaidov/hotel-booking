@@ -121,7 +121,7 @@ Result: 15 checks pass (8 behaviour, 3 architecture, 4 API). Changing the expect
 ## After
 
 Checks: all 15 pass (8 behaviour tests, 3 architecture rules and 4 API tests), with 0 failures, errors or skipped tests; --demo prints the same nine lines and --race still double-books R7.
-Seven answers: against an empty PostgreSQL database every request in docs/api-check.md matched exactly: search 200 with R7 and R8, Maya 201 R101, Omar 409 Unavailable, same-day stay 400 InvalidDates, search 200 with only R8, cancel 204, cancel again 404 NotFound.
+Seven answers: against an empty PostgreSQL database every request in docs/measurements/api-check.md matched exactly: search 200 with R7 and R8, Maya 201 R101, Omar 409 Unavailable, same-day stay 400 InvalidDates, search 200 with only R8, cancel 204, cancel again 404 NotFound.
 Restart check: Maya booked R7 again as R102, the app was stopped and started, and the search still showed only R8 free; the reservations table holds R101 Cancelled and R102 Confirmed.
 
 # P08 design notes
@@ -142,7 +142,7 @@ Stale result and its fix: without invalidation a search right after Maya's booki
 
 Checks: all 19 pass (8 behaviour tests, 3 architecture rules and 8 API tests); --race now prints "Only one guest has R7." instead of "Double booking!".
 Race: with the exclusion constraint, the race tool gives one 201 and one 409 against one instance and against two instances on ports 5080 and 5081, and R7 ends with exactly one Confirmed reservation; a direct INSERT in psql is refused by reservations_no_overlap.
-Decision: the rule lives in PostgreSQL with the pre-check kept in front of it (docs/adr-003-booking-concurrency.md); the costs of the other three repairs are measured in docs/interleaving.md.
+Decision: the rule lives in PostgreSQL with the pre-check kept in front of it (docs/adr/adr-003-booking-concurrency.md); the costs of the other three repairs are measured in docs/measurements/interleaving.md.
 
 # P10 design notes
 
@@ -161,7 +161,7 @@ queue itself.
 - Kept, a bounded in-memory queue with one worker and counted rejections: one fire-and-forget stage that needs a limit is exactly what it does, and it took a one-second email out of a 1.11 s booking (now 6–8 ms) while refusing countably instead of piling up.
 - Its limit: the queue lives in process memory, so a killed process loses every queued email without a trace (7 in the kill -9 run); only a transactional outbox (P17) fixes that.
 
-The decision, these five rejections and the two losses it accepts are recorded in docs/adr-004-notification-concurrency.md.
+The decision, these five rejections and the two losses it accepts are recorded in docs/adr/adr-004-notification-concurrency.md.
 
 ## After
 
@@ -198,7 +198,7 @@ On a duplicate key the endpoint now compares the stored `request_hash` with this
 
 ## Step 7: the decision recorded
 
-`docs/adr-005-idempotent-booking.md` records the decision: an optional Idempotency-Key, the key claimed and the booking made in one transaction, the hash comparison (201 for a retry, 422 for a reused key), and clients retrying with backoff, full jitter and a deadline. It also records the cost (a table, a row per keyed attempt, a cleanup job deleting keys after 24 hours, which is not scheduled yet), the limit (one database only; it does not replace P09's exclusion constraint) and what was rejected (checking whether the booking exists, asking before retrying, writing the key first in its own transaction, retrying without jitter).
+`docs/adr/adr-005-idempotent-booking.md` records the decision: an optional Idempotency-Key, the key claimed and the booking made in one transaction, the hash comparison (201 for a retry, 422 for a reused key), and clients retrying with backoff, full jitter and a deadline. It also records the cost (a table, a row per keyed attempt, a cleanup job deleting keys after 24 hours, which is not scheduled yet), the limit (one database only; it does not replace P09's exclusion constraint) and what was rejected (checking whether the booking exists, asking before retrying, writing the key first in its own transaction, retrying without jitter).
 
 ## After
 
@@ -214,7 +214,7 @@ A client can now retry a booking and get the answer the first attempt got, never
 
 ## Step 2: how far behind
 
-`docs/replica-lag.md` holds the measurements. When nothing is happening the replica is 0 bytes behind. Straight after 200 000 rows it was 25 262 584 bytes behind while `replay_lag` still read 18 ms. Three such bursts reached the replica 54, 62 and 59 ms after their commit, and a single-row write, the size of a booking, about 1.5 ms after. `replay_lag` is the lag of the last change the replica confirmed, so right after a write it describes the past; `bytes_behind` is the number to trust at that moment. A read sent to the replica within that window can miss a write that has already committed.
+`docs/measurements/replica-lag.md` holds the measurements. When nothing is happening the replica is 0 bytes behind. Straight after 200 000 rows it was 25 262 584 bytes behind while `replay_lag` still read 18 ms. Three such bursts reached the replica 54, 62 and 59 ms after their commit, and a single-row write, the size of a booking, about 1.5 ms after. `replay_lag` is the lag of the last change the replica confirmed, so right after a write it describes the past; `bytes_behind` is the number to trust at that moment. A read sent to the replica within that window can miss a write that has already committed.
 
 ## Step 3: reading from the replica, and the empty refresh
 
@@ -229,11 +229,11 @@ Live, with the replica's replay paused: booking `docs/requests/maya-r8.json` ans
 
 ## Step 5: when a machine stops
 
-Stopping the asynchronous replica cost the bookings nothing: reads fell back to the primary, about 1 s slower each while the pool timed out. Making every commit wait for it (`remote_apply`) turned the same stop into an outage for writes: Ali's booking hung in `SyncRep`, his client gave up after 10 s, and the booking appeared when the replica came back, a lost reply exactly as in P11. His request carried no `Idempotency-Key`, so a retry would have been told 409 for his own room; with a key it would have been told R105. The primary is back to asynchronous replication. Both results are in `docs/replica-lag.md`.
+Stopping the asynchronous replica cost the bookings nothing: reads fell back to the primary, about 1 s slower each while the pool timed out. Making every commit wait for it (`remote_apply`) turned the same stop into an outage for writes: Ali's booking hung in `SyncRep`, his client gave up after 10 s, and the booking appeared when the replica came back, a lost reply exactly as in P11. His request carried no `Idempotency-Key`, so a retry would have been told 409 for his own room; with a key it would have been told R105. The primary is back to asynchronous replication. Both results are in `docs/measurements/replica-lag.md`.
 
 ## Step 6: the decision recorded
 
-`docs/adr-006-read-replica.md` records:
+`docs/adr/adr-006-read-replica.md` records:
 - Which reads go where: searches on a cache miss and the booking page to the replica; writes, and every read inside them, to the primary.
 - The exception: 5 seconds on the primary after the same client's write, about eighty times the worst lag measured.
 - The fallback to the primary when the replica does not answer.
@@ -250,7 +250,7 @@ Against the real app:
 - With the replica stopped, reads answered from the primary and a booking still got 201.
 - The primary is back to `async` and `synchronous_commit = on`.
 
-The hotel now reads from two servers and writes to one. For every read I can say which server answers it and how old its answer may be: a guest always sees her own change, and everybody else may see the hotel a few milliseconds behind (1.5 ms for one booking, about 60 ms after a large burst, measured in `docs/replica-lag.md`). A search kept in Redis can be up to 30 seconds behind.
+The hotel now reads from two servers and writes to one. For every read I can say which server answers it and how old its answer may be: a guest always sees her own change, and everybody else may see the hotel a few milliseconds behind (1.5 ms for one booking, about 60 ms after a large burst, measured in `docs/measurements/replica-lag.md`). A search kept in Redis can be up to 30 seconds behind.
 
 # Fixes after P12
 

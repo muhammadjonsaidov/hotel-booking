@@ -10,7 +10,7 @@ Keeps ADR-003 (the booking rule in the primary) and ADR-005 (the idempotency key
 
 Until P12 the hotel app sent every read and every write to one PostgreSQL. Reads far outnumber writes: every booking is preceded by searches, and every booking page is refreshed. The reads compete with the bookings for one server.
 
-A second PostgreSQL that copies the first, a replica, can take the reads, but it copies a moment later. Measured on my laptop (`docs/replica-lag.md`), with both servers in Docker on one machine and streaming asynchronously:
+A second PostgreSQL that copies the first, a replica, can take the reads, but it copies a moment later. Measured on my laptop (`docs/measurements/replica-lag.md`), with both servers in Docker on one machine and streaming asynchronously:
 
 | Situation | How far behind |
 | --- | --- |

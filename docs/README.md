@@ -1,0 +1,63 @@
+# Documentation
+
+Everything written about the hotel booking app, grouped by the question it answers. Start with **Design** to learn what the app must do, read the **Decisions** to learn why it is built the way it is, and open **Measurements** to see the evidence behind each decision.
+
+| Folder | Answers | Read it when |
+| --- | --- | --- |
+| [`design/`](design) | What must the app do, and how is it divided? | You are new to the project |
+| [`adr/`](adr) | Why was each important choice made, and what does it cost? | You want to change how something works |
+| [`measurements/`](measurements) | What did we measure, trace or try, and what happened? | You want proof, or want to repeat an experiment |
+| [`notes/`](notes) | What did each lecture teach that the code relies on? | You want the theory behind a decision |
+| [`activitysheets/`](activitysheets) | What did each practical session ask for? | You want the original task, step by step |
+
+## Design: what the app must do
+
+| Document | Contents |
+| --- | --- |
+| [Requirements](design/requirements.md) | The booking rules for version 1 and the examples that check them. |
+| [Quality scenarios](design/quality-scenarios.md) | Who cares about the app, and measurable targets for speed, safety and change. Planned targets are kept apart from targets that are already checked. |
+| [Business contexts](design/contexts.md) | The hotel vocabulary, which context owns each rule, and the contracts between contexts. |
+| [Design notes](design/design-notes.md) | A running log, one section per session (P03 onwards): method responsibilities, booking traces, refactorings, and what each step changed and why. |
+
+## Decisions (ADRs)
+
+Each record has the same shape: Status, Context, Decision, Consequences and the options that were rejected.
+
+| ADR | Decision | Evidence |
+| --- | --- | --- |
+| [001](adr/adr-001-modular-monolith.md) | Build one program split into four modules, not separate services, and when to reconsider. | — |
+| [002](adr/adr-002-cache-availability.md) | Cache only the free-room search in Redis (30 s TTL, version-based invalidation); booking never reads the cache. | [Capacity](measurements/capacity.md), [cache experiment](measurements/cache-experiment.md) |
+| [003](adr/adr-003-booking-concurrency.md) | Enforce "no two bookings for one room and night" in PostgreSQL with an exclusion constraint. | [Interleaving](measurements/interleaving.md) |
+| [004](adr/adr-004-notification-concurrency.md) | Send confirmation emails from a bounded in-memory queue, outside the booking request. | [Queue trace](measurements/queue-trace.md) |
+| [005](adr/adr-005-idempotent-booking.md) | Make a booking safe to retry with an `Idempotency-Key`, claimed in the booking's own transaction. | — |
+| [006](adr/adr-006-read-replica.md) | Send reads that may be a moment old to a streaming replica; keep a guest's own reads on the primary for 5 seconds. | [Replica lag](measurements/replica-lag.md) |
+
+## Measurements, traces and experiments
+
+| Document | What was done | Supports |
+| --- | --- | --- |
+| [Capacity estimate](measurements/capacity.md) | Expected visitors, searches and bookings, and the peak load. | ADR-002 |
+| [API check](measurements/api-check.md) | Seven requests against the running app and PostgreSQL, with their real answers. | The HTTP contract |
+| [Cache experiment](measurements/cache-experiment.md) | The search timed with and without Redis (`java tools/Measure.java`). | ADR-002 |
+| [Interleaving](measurements/interleaving.md) | The statement-by-statement trace that double-books R7, and the four repairs compared. | ADR-003 |
+| [Queue trace](measurements/queue-trace.md) | Booking times with the email inside the request and on the queue, a burst, and a shutdown. | ADR-004 |
+| [Replica lag](measurements/replica-lag.md) | How far behind the replica runs, and what stopping it did with and without synchronous commit. | ADR-006 |
+
+## Lecture notes
+
+| Document | Topic |
+| --- | --- |
+| [L04 notes](notes/l04-notes.md) | How busy the app must be, how a request reaches the database, and when a cache helps. |
+| [L05 notes](notes/l05-notes.md) | Why two simultaneous bookings can both succeed (write skew), why row locks cannot stop it, and the four repairs. |
+
+## Other files
+
+| File | Contents |
+| --- | --- |
+| [`openapi.yaml`](openapi.yaml) | The HTTP contract. The running app also serves it at `/openapi.yaml`, read from this path. |
+| [`diagrams.drawio`](diagrams.drawio) | Open in draw.io. The *Context map* page shows business ownership; *Modules* shows module dependencies. |
+| [`requests/`](requests) | Ready-made booking bodies for `curl --data @docs/requests/<file>.json`. |
+
+## Where new documents go
+
+The activity sheets name paths such as `docs/adr-007-….md` or `docs/<topic>.md`. Put them in the matching folder instead: decision records in `adr/`, measurements and traces in `measurements/`, lecture notes in `notes/`, and requirements or design material in `design/`. Then add a line to this index.

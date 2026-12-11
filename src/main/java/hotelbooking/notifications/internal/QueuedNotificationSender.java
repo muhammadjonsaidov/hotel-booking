@@ -67,7 +67,7 @@ public class QueuedNotificationSender implements CountingNotificationSender, Aut
     }
 
     // With drain the queue is emptied first; without it, whatever is still queued dies with the
-    // process. Nothing here helps with a process that is killed: see docs/queue-trace.md.
+    // process. Nothing here helps with a process that is killed: see docs/measurements/queue-trace.md.
     public void close(boolean drain) {
         try {
             if (drain) {
