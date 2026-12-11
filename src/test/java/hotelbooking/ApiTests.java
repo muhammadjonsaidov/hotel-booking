@@ -264,4 +264,19 @@ class ApiTests {
         assertEquals(first, retry);
         assertEquals(1, store.count(), "the retry did not book again");
     }
+
+    @Test
+    void the_same_key_on_a_different_request_answers_422() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+
+        app.perform(booking("k-7f3a", MAYA)).andExpect(status().isCreated());
+        app.perform(booking("k-7f3a", MAYA.replace("\"room\":\"R7\"", "\"room\":\"R8\"")))
+            .andExpect(status().is(422))
+            .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(jsonPath("$.title").value("IdempotencyKeyReused"))
+            .andExpect(jsonPath("$.detail").value("This key was used for a different request."));
+
+        assertEquals(1, store.count(), "the reused key booked nothing");
+    }
 }

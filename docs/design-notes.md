@@ -187,3 +187,7 @@ Checked against PostgreSQL: the key row held R102 and the hash `99c8ae70…`; a 
 ## Step 4: answering the retry
 
 In `PostgresIdempotencyStore.claim`, SQLSTATE 23505 (duplicate key) on the key INSERT - and nothing broader - now means "this request was seen before": roll back to the savepoint, read the reservation stored under the key, and answer 201 with it without booking. The Step 1 test passes (23 green). Against PostgreSQL, two attempts with `k-7f3a` both got `201 {"id":"R101","status":"Confirmed","notificationFailed":false}` byte for byte, with one reservation and one email; with `HOTEL_SLOW_STEP=1`, a second attempt sent 0.2 s after the first waited about 0.9 s on the claimed key, then got the same R102.
+
+## Step 5: the same key, a different request
+
+On a duplicate key the endpoint now compares the stored `request_hash` with this request's hash: the same hash is a retry and gets the stored booking (201); a different hash means the key was reused, and the answer is `422 IdempotencyKeyReused` ("This key was used for a different request."), booking nothing - never the R7 booking for an R8 request, and never a second booking under a key that already means something. The test `the_same_key_on_a_different_request_answers_422` proves it (24 green), and against PostgreSQL R7 then R8 with `k-7f3a` gave 201 R101, then 422, with one reservation. `docs/openapi.yaml` 1.3.0 documents the optional `Idempotency-Key` header, the 422, and `IdempotencyKeyReused` among the problem titles.
