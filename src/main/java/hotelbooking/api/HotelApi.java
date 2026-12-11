@@ -1,5 +1,8 @@
 package hotelbooking.api;
 
+import hotelbooking.api.ReadYourWrites.ReadAnswer;
+import hotelbooking.api.ReadYourWrites.ReadFrom;
+import hotelbooking.api.ReadYourWrites.ReadWork;
 import hotelbooking.notifications.CountingNotificationSender;
 import hotelbooking.reservations.BookingResult;
 import hotelbooking.reservations.BookingService;
@@ -7,7 +10,10 @@ import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.IdempotencyStore;
 import hotelbooking.reservations.KeyClaim;
+import hotelbooking.reservations.Reservation;
+import hotelbooking.reservations.ReservationStatus;
 import hotelbooking.rooms.Room;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
@@ -55,27 +61,44 @@ public class HotelApi {
     record RoomJson(String number, String type) {}
     record Availability(String checkIn, String checkOut, List<RoomJson> rooms, String next) {}
     record Booked(String id, String status, boolean notificationFailed) {}
+    // P12: one reservation, as the guest's booking page shows it.
+    record ReservationJson(String id, String room, String checkIn, String checkOut, String status) {}
+
+    // P12: which database answered a read, primary or replica. A search Redis answered has none.
+    public static final String READ_FROM_HEADER = "Hotel-Read-From";
     // Problem details (RFC 9457): every error has the same three keys.
     record Problem(String title, int status, String detail) {}
 
     private final List<Room> rooms;
     private final UnitOfWork unitOfWork;
+    // P12: reads that may be a moment old go here, beside the unit of work rather than through it.
+    private final ReadWork reads;
+    private final ReadYourWrites ownWrites;
     private final Stats stats;
     private final AvailabilityCache cache;
     // P10: the notification queue, whose counters GET /stats also publishes; null when there is none.
     private final CountingNotificationSender notifications;
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, Stats stats, AvailabilityCache cache) {
-        this(rooms, unitOfWork, stats, cache, null);
+    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+                    Stats stats, AvailabilityCache cache) {
+        this(rooms, unitOfWork, reads, ownWrites, stats, cache, null);
     }
 
-    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, Stats stats, AvailabilityCache cache,
-                    CountingNotificationSender notifications) {
+    public HotelApi(List<Room> rooms, UnitOfWork unitOfWork, ReadWork reads, ReadYourWrites ownWrites,
+                    Stats stats, AvailabilityCache cache, CountingNotificationSender notifications) {
         this.rooms = rooms;
         this.unitOfWork = unitOfWork;
+        this.reads = reads;
+        this.ownWrites = ownWrites;
         this.stats = stats;
         this.cache = cache;
         this.notifications = notifications;
+    }
+
+    // P12: a read's answer, with the database that gave it in Hotel-Read-From.
+    static ResponseEntity<?> answered(HttpServletResponse response, ReadAnswer answer) {
+        response.setHeader(READ_FROM_HEADER, answer.from() == ReadFrom.PRIMARY ? "primary" : "replica");
+        return answer.result();
     }
 
     static ResponseEntity<?> problem(int status, String title, String detail) {
@@ -114,7 +137,8 @@ public class HotelApi {
 
     @GetMapping("/rooms/availability")
     public ResponseEntity<?> findFreeRooms(@RequestParam(required = false) String checkIn, @RequestParam(required = false) String checkOut,
-                                           @RequestParam(required = false) String limit, @RequestParam(defaultValue = "") String after) {
+                                           @RequestParam(required = false) String limit, @RequestParam(defaultValue = "") String after,
+                                           HttpServletResponse response) {
         LocalDate start = parseDate(checkIn);
         LocalDate end = parseDate(checkOut);
         if (start == null || end == null) return problem(400, "InvalidDates", DATE_DETAIL);
@@ -135,11 +159,12 @@ public class HotelApi {
             return toPage(rooms.stream().filter(room -> numbers.contains(room.number())).toList(), checkIn, checkOut, size, after);
         }
         stats.cacheMisses.incrementAndGet();
-        return unitOfWork.run((service, keys) -> {
+        // P12 Step 3: a search may be a moment old, so a cache miss reads the replica.
+        return answered(response, reads.run(ReadFrom.REPLICA, service -> {
             List<Room> free = service.findFreeRooms(stay);
             cache.set(key, free.stream().map(Room::number).sorted().collect(Collectors.joining(",")));
             return toPage(free, checkIn, checkOut, size, after);
-        });
+        }));
     }
 
     // Cursor pagination (L04): the free rooms after the last one the client has seen, in text order.
@@ -198,6 +223,18 @@ public class HotelApi {
         });
         if (answer.getStatusCode().value() == 201) cache.invalidate(); // after the unit of work: the booking is saved in PostgreSQL
         return answer;
+    }
+
+    // P12: one reservation - the guest's booking page. Step 3 reads it from the replica every time.
+    @GetMapping("/reservations/{id}")
+    public ResponseEntity<?> findReservation(@PathVariable String id, HttpServletResponse response) {
+        return answered(response, reads.run(ReadFrom.REPLICA, service -> {
+            Reservation found = service.findReservation(id);
+            if (found == null) return problem(404, "NotFound", "There is no reservation " + id + ".");
+            return ResponseEntity.ok(new ReservationJson(found.id(), found.room().number(),
+                found.stay().checkIn().toString(), found.stay().checkOut().toString(),
+                found.status() == ReservationStatus.CONFIRMED ? "Confirmed" : "Cancelled"));
+        }));
     }
 
     @DeleteMapping("/reservations/{id}")

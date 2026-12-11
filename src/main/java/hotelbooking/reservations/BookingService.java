@@ -52,6 +52,12 @@ public class BookingService {
         return new BookingResult("Accepted", reservation.id());
     }
 
+    // P12: one reservation by id, Confirmed or Cancelled, for the guest's booking page; null when the
+    // store has none. On a replica that is behind, that includes a booking made a moment ago.
+    public Reservation findReservation(String reservationId) {
+        return store.find(reservationId);
+    }
+
     public boolean cancel(String reservationId) {
         Reservation reservation = store.find(reservationId);
         return reservation != null && reservation.cancel();
