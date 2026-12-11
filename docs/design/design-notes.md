@@ -261,3 +261,5 @@ The gaps P11 and P12 left open, fixed and checked against the real app:
 - **Every read paid the timeout while the replica was down.** After one failure, reads skip the replica for 5 s. With the replica stopped, the reads after the first took 2–3 ms instead of about 1 s; after the rest one read tries the replica again, and once it is back the replica answers again.
 
 Left as the sheets decided: a retry answers `notificationFailed: false` and `Confirmed` from what is stored under the key rather than replaying the first answer byte for byte (ADR-005).
+
+# P12b design notes
