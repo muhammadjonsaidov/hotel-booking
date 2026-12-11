@@ -17,10 +17,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import hotelbooking.api.AvailabilityCache;
 import hotelbooking.api.CountingReservationStore;
 import hotelbooking.api.HotelApi;
+import hotelbooking.api.Retry;
 import hotelbooking.api.Stats;
 import hotelbooking.notifications.Confirmation;
 import hotelbooking.notifications.NotificationCounts;
@@ -278,5 +280,48 @@ class ApiTests {
             .andExpect(jsonPath("$.detail").value("This key was used for a different request."));
 
         assertEquals(1, store.count(), "the reused key booked nothing");
+    }
+
+    @Test
+    void the_retry_helper_stops_at_its_deadline() {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger slept = new AtomicInteger();
+        AtomicInteger clock = new AtomicInteger();
+
+        // Always fails, so only the deadline can end this. The waits are fixed at the ceiling and
+        // the sleeping is counted rather than done, so the test is fast and its result is exact.
+        // The clock is fake too: sleeping moves it on, and the attempts here take no time.
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> Retry.<String>withBackoff(
+            () -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("the server never answered");
+            },
+            1000, ceiling -> ceiling, ms -> {
+                slept.addAndGet(ms);
+                clock.addAndGet(ms);
+            }, clock::get));
+
+        assertEquals("the server never answered", failure.getMessage());
+        assertEquals(4, attempts.get());  // waits of 100, 200, 400 fit in 1000 ms; the 800 after the fourth does not
+        assertEquals(700, slept.get());   // 100 + 200 + 400, and then it stopped
+
+        // Now each attempt takes 300 ms to fail. A deadline that counted only the sleeping would
+        // make 4 attempts and run to 1900 ms.
+        attempts.set(0);
+        slept.set(0);
+        clock.set(0);
+        assertThrows(IllegalStateException.class, () -> Retry.<String>withBackoff(
+            () -> {
+                attempts.incrementAndGet();
+                clock.addAndGet(300);
+                throw new IllegalStateException("the server never answered");
+            },
+            1000, ceiling -> ceiling, ms -> {
+                slept.addAndGet(ms);
+                clock.addAndGet(ms);
+            }, clock::get));
+
+        assertEquals(3, attempts.get());  // ends at 300, 700, 1200; at 1200 the 400 ms wait would pass 1000 ms
+        assertEquals(300, slept.get());   // 100 + 200, and then it stopped
     }
 }
