@@ -361,3 +361,8 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - `ReservationRow` reads `special_request` and `version` but never writes them (`insertable = false, updatable = false`): only the edit writes them, in SQL on the row it locked, so a row loaded by a saga step cannot write an old copy back.
 - API: `PUT /reservations/{id}/special-request` (body: `specialRequest`, `basedOn`), with 200, 400, 404, 409 VersionStale and 409 EditClash; the booking page shows `specialRequest` and `version`; contract 1.6.0 gains the PUT. The edit runs in the cancel's unit of work, which now also commits a 409 EditClash - its clashes row is the answer; every other refusal wrote nothing.
 - Live: 200 `{"A":1}`, 409 VersionStale, 409 EditClash; R101 still "late checkout", the clashes table one row ([clash-report.md](../measurements/clash-report.md)). The tablet's edit sent twice is still one clash; the late checkout sent again answers 200; a basedOn of `{"A":5}` answers 400.
+
+## Step 6: ADR-008
+
+- If the hotel could keep its own money, I would move **the booking and its deposit** back inside one database: the reservation, the charge and the idempotency key in one transaction - no Pending, no `saga_runs`, no refund and no in-tray, and the exclusion constraint and the charge commit or roll back together.
+- [ADR-008](../adr/adr-008-sagas-and-one-database.md) written with Status, Context, Decision, Consequences and Rejected, from our own runs (R101-R104, note 9002, the R101 clash); [ADR-007](../adr/adr-007-two-phase-commit.md) marked superseded. Our additions to the sheet's Rejected: sending the email in or right after the booking's transaction.

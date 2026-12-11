@@ -31,7 +31,8 @@ Each record has the same shape: Status, Context, Decision, Consequences and the 
 | [004](adr/adr-004-notification-concurrency.md) | Send confirmation emails from a bounded in-memory queue, outside the booking request. | [Queue trace](measurements/queue-trace.md) |
 | [005](adr/adr-005-idempotent-booking.md) | Make a booking safe to retry with an `Idempotency-Key`, claimed in the booking's own transaction. | — |
 | [006](adr/adr-006-read-replica.md) | Send reads that may be a moment old to a streaming replica; keep a guest's own reads on the primary for 5 seconds. | [Replica lag](measurements/replica-lag.md) |
-| [007](adr/adr-007-two-phase-commit.md) | Commit a booking and its deposit in two databases together with two-phase commit; finish stuck promises from the decisions table. | [Two databases](measurements/two-databases.md), [two-phase cost](measurements/two-phase-cost.md) |
+| [007](adr/adr-007-two-phase-commit.md) | *Superseded by 008.* Commit a booking and its deposit in two databases together with two-phase commit; finish stuck promises from the decisions table. | [Two databases](measurements/two-databases.md), [two-phase cost](measurements/two-phase-cost.md) |
+| [008](adr/adr-008-sagas-and-one-database.md) | Which jobs stay inside one database (no double booking, cancel) and which cross systems: the booking and its card-company deposit as an orchestrated saga with an in-tray, the email through an outbox, the special request with version vectors. | [Saga trace](measurements/saga-trace.md), [outbox trace](measurements/outbox-trace.md), [clash report](measurements/clash-report.md) |
 
 ## Measurements, traces and experiments
 

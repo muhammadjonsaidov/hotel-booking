@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted (P12b), 11 December 2026
+Superseded by [ADR-008](adr-008-sagas-and-one-database.md) (P12c): the deposit is now taken by a card company that cannot join a two-phase commit, so a booking and its deposit are a saga.
+
+Was: Accepted (P12b), 11 December 2026
 
 Keeps ADR-003 (the booking rule in the hotel database), ADR-005 (the idempotency key in the booking's transaction) and ADR-006 (reads on the replica) unchanged; supersedes nothing.
 
