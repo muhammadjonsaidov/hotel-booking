@@ -145,3 +145,18 @@ docker compose exec db psql -U hotel -d hotel -c "SELECT id, guest_name, room, c
 ```
 
 Checked on 20 November 2026 against an empty database (docker compose down -v, then up -d): all seven answers and the restart check matched exactly.
+
+## Re-checked at the end of P12c (11 December 2026)
+
+Two P07 checks that had no record before:
+
+| Check | Answer |
+|---|---|
+| `GET /rooms/availability?checkIn=2026-10-01&checkOut=2026-10-03&limit=1` | 200, `"rooms":[{"number":"R7","type":"Standard"}],"next":"R7"` ✓ |
+| the same with `&after=R7` | 200, `"rooms":[{"number":"R8","type":"Deluxe"}],"next":null` ✓ |
+| the same with `limit=0` | 400 InvalidRequest, "limit must be a whole number from 1 to 100." ✓ |
+| `GET /openapi.yaml` | 200, `application/yaml` ✓ |
+| `docs/openapi.yaml` | parses as OpenAPI 3.1.0, contract 1.6.0, 5 paths, all 11 `$ref`s resolve ✓ |
+
+Paging is now also covered by `ApiTests.a_search_pages_with_limit_and_after`.
+

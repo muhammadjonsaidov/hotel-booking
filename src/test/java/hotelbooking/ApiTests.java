@@ -560,6 +560,19 @@ class ApiTests {
             .andExpect(header().string("Retry-After", "1"));
     }
 
+    // P07 Step 5: cursor paging - limit cuts the page, next names the cursor, after continues from it.
+    @Test
+    void a_search_pages_with_limit_and_after() throws Exception {
+        MockMvc app = newApp();
+        app.perform(get(SEARCH + "&limit=1"))
+            .andExpect(status().isOk())
+            .andExpect(content().string("""
+                {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"}],"next":"R7"}"""));
+        app.perform(get(SEARCH + "&limit=1&after=R7"))
+            .andExpect(content().string(ONLY_R8));
+        app.perform(get(SEARCH + "&limit=0")).andExpect(status().isBadRequest());
+    }
+
     // ---------------------------------------------------------------- P12c Step 5: the special request
 
     // A PUT of R101's special request, based on the version given as JSON.
