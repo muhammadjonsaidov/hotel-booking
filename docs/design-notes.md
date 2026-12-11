@@ -207,3 +207,7 @@ Against PostgreSQL: the same key twice gave 201 R101 twice and one booking; the 
 A client can now retry a booking and get the answer the first attempt got, never a 409 for its own room, without having to find out what happened to the first attempt. The cleanup of keys older than 24 hours is described in ADR-005 but not scheduled yet.
 
 # P12 design notes
+
+## Step 1: the replica
+
+`docker-compose.yml` gains a `replica` service on port 5433: on its first start it copies the whole database from `db` with `pg_basebackup`, then follows it as a standby. `db` reads its access rules from the new `db/pg_hba.conf`, whose third line lets `hotel` ask for the replication stream, and keeps at most 1 GB of changes for a stopped replica; `db/init.sql` ends by creating the physical replication slot `replica`. After `docker compose down -v` and `up -d --wait`: `pg_stat_replication` shows `streaming | async`, `pg_is_in_recovery()` on the replica is `t`, an INSERT on the replica fails with "cannot execute INSERT in a read-only transaction", and its log says "started streaming WAL from primary". A booking made through the app (R101) was on the replica straight away; the app still reads and writes only the primary, and 26 checks pass.
