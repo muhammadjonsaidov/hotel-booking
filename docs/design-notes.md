@@ -239,3 +239,15 @@ Stopping the asynchronous replica cost the bookings nothing: reads fell back to 
 - The fallback to the primary when the replica does not answer.
 - The consequences: the 30-second stale search in the cache, the promise belonging to the device, a frozen replica not being detected, and bookings the replica had not received being lost with the primary.
 - What was rejected: every read on the primary, `remote_apply` with what Step 5 showed it costs, remembering the guest's log position, and a list of writers in memory.
+
+## After
+
+Checks: all 30 pass (8 behaviour tests, 3 architecture rules and 19 API tests); `--demo` prints the same nine lines as the README and `--race` still leaves R7 with one guest.
+Against the real app:
+- `pg_stat_replication` shows `streaming | async`.
+- With replay paused, Maya's read with the booking's cookie answered 200 from the primary, and the same read without it 404 from the replica.
+- 5.5 s later her cookie no longer sent her to the primary.
+- With the replica stopped, reads answered from the primary and a booking still got 201.
+- The primary is back to `async` and `synchronous_commit = on`.
+
+The hotel now reads from two servers and writes to one. For every read I can say which server answers it and how old its answer may be: a guest always sees her own change, and everybody else may see the hotel a few milliseconds behind (1.5 ms for one booking, about 60 ms after a large burst, measured in `docs/replica-lag.md`). A search kept in Redis can be up to 30 seconds behind.
