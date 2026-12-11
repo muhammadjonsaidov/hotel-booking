@@ -205,3 +205,5 @@ On a duplicate key the endpoint now compares the stored `request_hash` with this
 Checks: all 26 pass (8 behaviour tests, 3 architecture rules and 15 API tests); `--demo` and `--race` print exactly what they did in P10.
 Against PostgreSQL: the same key twice gave 201 R101 twice and one booking; the same key for R8 gave 422 IdempotencyKeyReused; two different keys made R102 and R103; a booking with no key still got 201, and repeating it without a key still got 409, as in P10.
 A client can now retry a booking and get the answer the first attempt got, never a 409 for its own room, without having to find out what happened to the first attempt. The cleanup of keys older than 24 hours is described in ADR-005 but not scheduled yet.
+
+# P12 design notes
