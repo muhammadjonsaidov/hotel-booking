@@ -443,4 +443,21 @@ class ApiTests {
         clock.now = clock.now.plusMillis(200); // 5.1 s after the booking: the window has ended
         assertEquals("replica", answeredBy(app.perform(read("/reservations/R101", booked)).andReturn()));
     }
+
+    @Test
+    void a_search_the_replica_answered_just_after_a_booking_is_not_kept_in_the_cache() throws Exception {
+        TestClock clock = new TestClock();
+        MockMvc app = newApp(new InMemoryReservationStore(), true, clock);
+        MvcResult booked = app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA)).andReturn();
+
+        // Omar searches straight after: the replica does not have Maya's booking yet. A moment old is
+        // allowed - but this answer must not be kept in Redis for everyone for 30 seconds.
+        MvcResult omar = app.perform(get(SEARCH)).andExpect(content().string(BOTH_FREE)).andReturn();
+        assertEquals("replica", answeredBy(omar));
+
+        // Maya searches with her cookie. Before the fix Redis answered her with Omar's copy: R7 free.
+        clock.now = clock.now.plusMillis(500);
+        MvcResult maya = app.perform(read(SEARCH, booked)).andExpect(content().string(ONLY_R8)).andReturn();
+        assertEquals("primary", answeredBy(maya));
+    }
 }

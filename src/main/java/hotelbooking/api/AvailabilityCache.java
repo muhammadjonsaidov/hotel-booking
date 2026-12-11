@@ -9,6 +9,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 public class AvailabilityCache {
     public static final int TTL_SECONDS = 30;
     public static final String VERSION_KEY = "availability:version";
+    // P12 fix: when the last booking or cancel was saved, in milliseconds. A search answered by a
+    // replica soon after that may not include it, and must not be kept for 30 seconds.
+    public static final String WRITTEN_AT_KEY = "availability:written-at";
 
     // The three Redis commands the cache uses: GET, SET with a time to live, and INCR.
     public interface KeyValueStore {
@@ -63,6 +66,19 @@ public class AvailabilityCache {
 
     public void set(String key, String roomNumbers) {
         store.set(key, roomNumbers, TTL_SECONDS);
+    }
+
+    // P12 fix: note the moment of a booking or cancel, for as long as a replica may still be behind
+    // it. Called before invalidate(), so any search that sees the new version also sees the note.
+    public void recordWrite(long nowMs, int seconds) {
+        store.set(WRITTEN_AT_KEY, String.valueOf(nowMs), seconds);
+    }
+
+    // When the last booking or cancel was saved, or null when there was none recently.
+    public Long lastWriteMs() {
+        String value = store.get(WRITTEN_AT_KEY);
+        if (value == null || !value.matches("[0-9]{1,18}")) return null;
+        return Long.parseLong(value);
     }
 
     // A booking or a cancellation changed what is free: every cached search is now out of date.

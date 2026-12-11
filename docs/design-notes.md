@@ -251,3 +251,13 @@ Against the real app:
 - The primary is back to `async` and `synchronous_commit = on`.
 
 The hotel now reads from two servers and writes to one. For every read I can say which server answers it and how old its answer may be: a guest always sees her own change, and everybody else may see the hotel a few milliseconds behind (1.5 ms for one booking, about 60 ms after a large burst, measured in `docs/replica-lag.md`). A search kept in Redis can be up to 30 seconds behind.
+
+# Fixes after P12
+
+The gaps P11 and P12 left open, fixed and checked against the real app:
+- **The stale search in the cache.** A search the replica answered within the read-your-writes window of the last booking or cancel is answered but not kept in Redis. Every write records its time in Redis (`availability:written-at`) before it raises the cache version, so this works across app instances. With replay paused, Omar's search saw R7 free once and it was not kept; Maya's primary answer, only R8, was kept and served to Omar next. New test, which fails without the fix: 31 checks.
+- **Idempotency keys were never deleted.** `PostgresIdempotencyStore.deleteExpired` deletes keys older than 24 hours, at start-up and every hour, on a daemon thread. At start-up it deleted a 25-hour-old key and kept a 23-hour-old one.
+- **A frozen replica could hold a read for ever.** The replica pool has a 3 s `socketTimeout`. With `docker compose pause replica` the read answered from the primary after 3.0 s.
+- **Every read paid the timeout while the replica was down.** After one failure, reads skip the replica for 5 s. With the replica stopped, the reads after the first took 2–3 ms instead of about 1 s; after the rest one read tries the replica again, and once it is back the replica answers again.
+
+Left as the sheets decided: a retry answers `notificationFailed: false` and `Confirmed` from what is stored under the key rather than replaying the first answer byte for byte (ADR-005).

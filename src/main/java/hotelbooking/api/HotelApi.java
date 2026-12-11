@@ -23,6 +23,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +97,11 @@ public class HotelApi {
         this.notifications = notifications;
     }
 
+    // P12 fix: tell the cache a write was just saved, for as long as a replica may still lack it.
+    private void noteWrite() {
+        cache.recordWrite(ownWrites.nowMs(), (int) Math.max(1, ownWrites.window().toSeconds()));
+    }
+
     // P12: a read's answer, with the database that gave it in Hotel-Read-From.
     static ResponseEntity<?> answered(HttpServletResponse response, ReadAnswer answer) {
         response.setHeader(READ_FROM_HEADER, answer.from() == ReadFrom.PRIMARY ? "primary" : "replica");
@@ -162,11 +168,20 @@ public class HotelApi {
         stats.cacheMisses.incrementAndGet();
         // P12: a search may be a moment old, so a cache miss reads the replica - except for a guest
         // who has just written, who reads the primary.
-        return answered(response, reads.run(ownWrites.choose(request), service -> {
+        List<String> freeNumbers = new ArrayList<>();
+        ReadAnswer answer = reads.run(ownWrites.choose(request), service -> {
             List<Room> free = service.findFreeRooms(stay);
-            cache.set(key, free.stream().map(Room::number).sorted().collect(Collectors.joining(",")));
+            free.stream().map(Room::number).sorted().forEach(freeNumbers::add);
             return toPage(free, checkIn, checkOut, size, after);
-        }));
+        });
+        // P12 fix: the copy in Redis is shared by everyone for 30 seconds, so it may be a moment old
+        // but not more. A replica's answer given within the window of the last booking or cancel
+        // may not include it, so it is answered but not kept; the next search after the window,
+        // or an answer from the primary, fills the cache.
+        if (answer.from() == ReadFrom.PRIMARY || !ownWrites.withinWindow(cache.lastWriteMs())) {
+            cache.set(key, String.join(",", freeNumbers));
+        }
+        return answered(response, answer);
     }
 
     // Cursor pagination (L04): the free rooms after the last one the client has seen, in text order.
@@ -225,6 +240,7 @@ public class HotelApi {
             return toHttp(result);
         });
         if (answer.getStatusCode().value() == 201) {
+            noteWrite();
             cache.invalidate();             // after the unit of work: the booking is saved in PostgreSQL
             ownWrites.remember(response);   // P12: her next reads go to the primary for a while
         }
@@ -250,6 +266,7 @@ public class HotelApi {
             ? ResponseEntity.noContent().build()
             : problem(404, "NotFound", "There is no confirmed reservation " + id + "."));
         if (answer.getStatusCode().value() == 204) {
+            noteWrite();
             cache.invalidate();             // after the unit of work: the cancel is saved in PostgreSQL
             ownWrites.remember(response);   // P12: a cancel is a write too
         }

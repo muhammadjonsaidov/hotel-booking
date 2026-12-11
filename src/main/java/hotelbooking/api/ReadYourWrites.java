@@ -52,6 +52,17 @@ public class ReadYourWrites {
         return window;
     }
 
+    // The clock, in milliseconds since 1970.
+    public long nowMs() {
+        return clock.millis();
+    }
+
+    // True when the moment given is younger than the window: a replica may not have that write yet.
+    public boolean withinWindow(Long writtenAtMs) {
+        if (writtenAtMs == null) return false;
+        return Duration.between(Instant.ofEpochMilli(writtenAtMs), clock.instant()).compareTo(window) < 0;
+    }
+
     // Called after a booking or a cancel has been saved on the primary.
     public void remember(HttpServletResponse response) {
         ResponseCookie note = ResponseCookie.from(COOKIE_NAME, String.valueOf(clock.millis()))

@@ -35,7 +35,9 @@ Reads that may be a moment old go to the **replica**, through a second connectio
 
 **The exception for a guest who has just written.** A booking (201) or a cancel (204) sets the cookie `hotel-wrote-at` (the time it was written, `Max-Age` 5 s, HttpOnly, SameSite=Lax). For 5 seconds after it, that client's reads go to the primary (`ReadYourWrites`; `HOTEL_READ_YOUR_WRITES_SECONDS` changes the window). 5 s is about eighty times the worst lag I measured (62 ms), and about three thousand times the lag of one booking.
 
-**If the replica is stopped, restarting or refusing connections,** the read is asked again on the primary after at most 1 s, the replica pool's connection timeout.
+**If the replica is stopped, restarting, refusing connections or not answering,** the read is asked again on the primary. A connection is given up after 1 s, and a read on a connection that receives nothing for 3 s fails (`socketTimeout`). After a failure, reads skip the replica for 5 s and go straight to the primary; then one read tries the replica again. (The socket timeout and the 5-second rest were added after P12.)
+
+**A search answered by the replica within the window of the last booking or cancel is answered but not kept in Redis.** Every booking and cancel records its time in Redis (`availability:written-at`, for the window) before it raises the cache version. A search that misses the cache stores its answer only if the primary gave it, or if no write happened within the window. This was added after P12, to fix the stale search described below.
 
 **Every read that reached a database** answers with `Hotel-Read-From: primary` or `replica`. A search answered by Redis has no such header.
 
@@ -47,14 +49,16 @@ The contract says so: `docs/openapi.yaml` 1.4.0 documents `GET /reservations/{id
 
 - The replica takes every database read except those of guests who wrote in the last five seconds. A guest always sees her own booking and her own cancel on the device she made them from. Step 4 checked it live: with the replica paused, Maya's refresh with the cookie got 200 from the primary, the same read without it got 404 from the replica, and six seconds later her expired cookie sent her back to the replica.
 - **Someone else may see the hotel up to the replica's lag behind.**
-- **The cache can keep a stale search for 30 seconds.** A search that misses the cache straight after a booking can read the replica before it has the booking. It then puts that answer in Redis, under the version the booking has just raised, where it stays for the cache's 30 seconds.
+- **The cache no longer keeps a stale search for 30 seconds.** As P12 left it, a search that missed the cache straight after a booking could read the replica before it had the booking, and put that answer in Redis under the version the booking had just raised, for the cache's 30 seconds.
   - Seen in Step 3: with the replica paused, the search answered R7 as free just after Maya booked it, and still did after the replica had caught up.
-  - A guest who acts on it is refused with 409 by the primary's exclusion constraint, so the room is never sold twice; she is told late.
-  - That cached answer reaches the guest who booked too: her search with the cookie still asks Redis first. Her booking page is never cached, so it is always right.
+  - That cached answer reached the guest who booked too, because her search with the cookie asks Redis first.
+  - The fix keeps replica answers out of the cache for the window after a write. Checked against the real app: with replay paused, Omar's search still saw R7 free once, a moment old, but it was not kept; Maya's search from the primary, only R8, was, and Omar's next search got it from Redis. The test `a_search_the_replica_answered_just_after_a_booking_is_not_kept_in_the_cache` fails without the fix.
+  - The cost: for 5 s after every booking or cancel, cache misses are not cached unless the primary answered them, so under a steady stream of bookings more searches reach the replica.
+  - A guest who acts on a search a moment old is still refused with 409 by the primary's exclusion constraint, so the room is never sold twice.
 - **The promise belongs to the device.** Maya on her laptop has no cookie and reads the replica like anybody else. The cookie, rather than a note in the app's memory, is what lets the promise hold across two app instances.
-- **Five seconds is a guess about the future.** A replica that falls further behind than that breaks the promise again: a long burst, or a replica restarting and catching up.
-- **A stopped replica costs every reader about a second.** While it is down, each read waits for the 1 s connection timeout before the primary answers (Step 5, experiment 1). Bookings are not affected.
-- **A replica that takes the connection and then never answers is not detected.** That is a frozen replica, or one behind a network that silently drops packets. Reads sent to it wait. In Java those waiting reads hold request threads that the bookings also need, so they can stall the bookings too. Limiting that wait is a query timeout (L06.1); P12 does not add one.
+- **Five seconds is a guess about the future.** A replica that falls further behind than that breaks the promise again, for her reads and for what the cache keeps: a long burst, or a replica restarting and catching up.
+- **A stopped replica costs one reader a second, not every reader.** In Step 5 each read waited for the 1 s connection timeout while the replica was down. With the 5-second rest added after P12, one read pays it, the next ones go straight to the primary (2–3 ms), and one read in every 5 s tries the replica again. Bookings are not affected.
+- **A replica that takes the connection and then never answers now costs one read 3 seconds.** That is a frozen replica, or one behind a network that silently drops packets. Without a limit, its reads would wait for ever, holding request threads that the bookings also need. The `socketTimeout` of 3 s added after P12 limits that. Checked with `docker compose pause replica`: the first read answered from the primary after 3.0 s, the next one in 4 ms. A replica query that genuinely takes longer than 3 s would also go to the primary.
 - **If the primary is lost, bookings the replica had not received yet are lost with it,** although the guest was told they were made. A replica for reads does not protect bookings.
 
 ## Rejected

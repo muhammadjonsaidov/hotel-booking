@@ -9,6 +9,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
+import java.time.Duration;
 
 import org.hibernate.Session;
 
@@ -23,7 +24,19 @@ public class PostgresIdempotencyStore implements IdempotencyStore {
     // PostgreSQL's SQLSTATE for "this row already exists". It is the signal that this is a retry.
     private static final String UNIQUE_VIOLATION = "23505";
 
+    // ADR-005: keys are kept 24 hours, comfortably longer than any client keeps retrying. Deleting
+    // them sooner would turn a late retry back into a new booking.
+    public static final Duration KEEP_KEYS = Duration.ofHours(24);
+
     private final EntityManager db;
+
+    // The cleanup job: deletes the keys older than keep, and says how many. Run it inside a
+    // transaction (Main runs it once at start-up, then every hour).
+    public static int deleteExpired(EntityManager db, Duration keep) {
+        return db.createNativeQuery("DELETE FROM idempotency_keys WHERE created_at < now() - make_interval(secs => ?1)")
+            .setParameter(1, (double) keep.toSeconds())
+            .executeUpdate();
+    }
 
     public PostgresIdempotencyStore(EntityManager db) {
         this.db = db;

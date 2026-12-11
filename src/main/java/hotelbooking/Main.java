@@ -37,6 +37,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -70,6 +74,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootConfiguration
 @EnableAutoConfiguration
 public class Main {
+    // How long reads skip a replica that has just failed to answer (fix after P12).
+    private static final Duration REPLICA_REST = Duration.ofSeconds(5);
+
     private static final Room R7 = new Room("R7", "Standard");
     private static final Room R8 = new Room("R8", "Deluxe");
     private static final Guest MAYA = new Guest("Maya", "maya@example.com");
@@ -151,6 +158,11 @@ public class Main {
         // longer after each failure, and can still be waiting when the replica is back.
         replica.setConnectionTimeout(1000);
         replica.setMinimumIdle(0);
+        // Fix after P12: a replica that takes the connection and then never answers (frozen, or behind
+        // a network that drops packets silently) must not hold a reader - and the request thread the
+        // bookings also need - for ever. After 3 s without a byte the read fails and is asked again
+        // on the primary. The searches and booking pages it runs take milliseconds.
+        replica.addDataSourceProperty("socketTimeout", "3");
 
         // P12: how long a guest's own reads stay on the primary after she writes. It must be far longer
         // than the lag measured in Step 2; HOTEL_READ_YOUR_WRITES_SECONDS changes it.
@@ -173,18 +185,45 @@ public class Main {
         // The database the API asked for. If the replica fails to answer - stopped, restarting,
         // refusing connections - the read is asked again on the primary, which always has the answer,
         // and Hotel-Read-From says so.
+        // Fix after P12: once the replica has failed, the next reads go straight to the primary for
+        // REPLICA_REST rather than each waiting for the replica to fail again (a second each while
+        // it is stopped, three while it is frozen). Then one read tries the replica again.
+        AtomicLong replicaRestsUntilMs = new AtomicLong();
         ReadWork reads = (wanted, work) -> {
-            if (wanted == ReadFrom.REPLICA) {
+            if (wanted == ReadFrom.REPLICA && System.currentTimeMillis() >= replicaRestsUntilMs.get()) {
                 try {
                     return new ReadAnswer(readOn.apply(replica, work), ReadFrom.REPLICA);
                 } catch (DataAccessException | PersistenceException error) {
                     if (!cameFromPostgres(error)) throw error;
+                    replicaRestsUntilMs.set(System.currentTimeMillis() + REPLICA_REST.toMillis());
                     System.out.println("The replica did not answer ("
-                        + NestedExceptionUtils.getMostSpecificCause(error).getMessage() + "); reading from the primary.");
+                        + NestedExceptionUtils.getMostSpecificCause(error).getMessage()
+                        + "); reading from the primary for the next " + REPLICA_REST.toSeconds() + " s.");
                 }
             }
             return new ReadAnswer(readOn.apply(primary, work), ReadFrom.PRIMARY);
         };
+
+        // Fix after P11: ADR-005 keeps idempotency keys 24 hours, so something must delete them, or
+        // the table only grows. Once at start-up, then every hour, on a daemon thread.
+        ScheduledExecutorService cleanup = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "idempotency-key-cleanup");
+            thread.setDaemon(true);
+            return thread;
+        });
+        cleanup.scheduleAtFixedRate(() -> {
+            try {
+                Integer deleted = transactions.execute(status ->
+                        PostgresIdempotencyStore.deleteExpired(db, PostgresIdempotencyStore.KEEP_KEYS));
+                if (deleted != null && deleted > 0) {
+                    System.out.println("Deleted " + deleted + " idempotency keys older than "
+                            + PostgresIdempotencyStore.KEEP_KEYS.toHours() + " hours.");
+                }
+            } catch (RuntimeException failure) {
+                // Never let one failed run end the schedule: try again in an hour.
+                System.out.println("Idempotency key cleanup failed: " + failure.getMessage());
+            }
+        }, 0, 1, TimeUnit.HOURS);
 
         return new HotelApi(rooms, unitOfWork, reads, ownWrites, stats, cache, notifications);
     }
