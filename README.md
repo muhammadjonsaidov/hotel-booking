@@ -127,6 +127,7 @@ Every setting is an environment variable with a sensible default.
 | `HOTEL_DB_PORT` | `5432` | PostgreSQL primary |
 | `HOTEL_REPLICA_PORT` | `5433` | PostgreSQL replica |
 | `HOTEL_PAYMENTS_PORT` | `5434` | The card company's PostgreSQL database |
+| `HOTEL_DB_PASSWORD` | `hotel` | Password of the `hotel` user on all three databases, read by the app and by `docker-compose.yml`. PostgreSQL applies it only when a volume is first created, so change it with `docker compose down -v`. |
 | `HOTEL_REDIS_PORT` | `6379` | Redis cache |
 | `HOTEL_BROKER_PORT` | `6380` | Redis message broker |
 | `HOTEL_READ_YOUR_WRITES_SECONDS` | `5` | How long a client's reads stay on the primary after it writes |

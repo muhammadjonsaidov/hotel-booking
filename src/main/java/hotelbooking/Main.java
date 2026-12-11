@@ -108,6 +108,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * HOTEL_CRASH_BEFORE_MARK     1: halt after the relay publishes a note, before marking it sent (P12c Step 2)
  * HOTEL_REPLICA_PORT (5433)   read replica port (P12)
  * HOTEL_PAYMENTS_PORT (5434)  card company database port (P12b, P12c)
+ * HOTEL_DB_PASSWORD (hotel)   password of the hotel user on db, replica and payments
  * </pre>
  */
 @SpringBootConfiguration
@@ -261,7 +262,7 @@ public class Main {
         replica.setPoolName("replica");
         replica.setJdbcUrl("jdbc:postgresql://localhost:" + System.getenv().getOrDefault("HOTEL_REPLICA_PORT", "5433") + "/hotel");
         replica.setUsername("hotel");
-        replica.setPassword("hotel");
+        replica.setPassword(DB_PASSWORD);
         /*
          * A stopped replica costs a reader 1 s before falling back, not the default 30 s. No idle minimum: a pool
          * keeping one retries in the background with growing backoff and may still be waiting once the replica returns.
@@ -338,13 +339,16 @@ public class Main {
         return new HotelApi(rooms, saga, unitOfWork, reads, ownWrites, stats, cache, NO_QUEUE);
     }
 
+    /** Password of the {@code hotel} user on all three databases; HOTEL_DB_PASSWORD, or {@code hotel} on a laptop. */
+    static final String DB_PASSWORD = System.getenv().getOrDefault("HOTEL_DB_PASSWORD", "hotel");
+
     /** P12b: a PostgreSQL pool that connects on first use, not at start-up. */
     private static HikariDataSource pool(String name, String url) {
         HikariDataSource pool = new HikariDataSource();
         pool.setPoolName(name);
         pool.setJdbcUrl(url);
         pool.setUsername("hotel");
-        pool.setPassword("hotel");
+        pool.setPassword(DB_PASSWORD);
         pool.setMinimumIdle(0);
         return pool;
     }

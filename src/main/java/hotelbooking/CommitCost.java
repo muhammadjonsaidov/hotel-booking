@@ -33,7 +33,7 @@ final class CommitCost {
     static Connection connect(String portVariable, String defaultPort, String database) throws SQLException {
         /* Autocommit: BEGIN and COMMIT are sent as written, so only the SQL below is timed, nothing the driver adds. */
         return DriverManager.getConnection("jdbc:postgresql://localhost:"
-            + System.getenv().getOrDefault(portVariable, defaultPort) + "/" + database, "hotel", "hotel");
+            + System.getenv().getOrDefault(portVariable, defaultPort) + "/" + database, "hotel", Main.DB_PASSWORD);
     }
 
     static void oneAfterTheOther(Connection hotel, Connection payments, int job) throws SQLException {

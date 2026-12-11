@@ -8,7 +8,7 @@ services:
     environment:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
-      POSTGRES_PASSWORD: hotel       # for your laptop only
+      POSTGRES_PASSWORD: ${HOTEL_DB_PASSWORD:-hotel}   # applied only when the volume is first created
     ports:
       - "5432:5432"
     volumes:
@@ -21,7 +21,7 @@ services:
     image: postgres:18.6
     user: postgres
     environment:
-      PGPASSWORD: hotel
+      PGPASSWORD: ${HOTEL_DB_PASSWORD:-hotel}
     # P12b: a replica must allow at least as many prepared transactions as db, or it stops replaying.
     command:
       - bash
@@ -52,7 +52,7 @@ services:
     environment:
       POSTGRES_DB: payments
       POSTGRES_USER: hotel
-      POSTGRES_PASSWORD: hotel       # for your laptop only
+      POSTGRES_PASSWORD: ${HOTEL_DB_PASSWORD:-hotel}   # applied only when the volume is first created
     ports:
       - "5434:5432"
     healthcheck:
