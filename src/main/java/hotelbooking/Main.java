@@ -218,15 +218,16 @@ public class Main {
             System.out.println("Recovery: " + run.reservationId() + " was " + run.found().text() + ", now " + run.ended().text() + ".");
         }
 
-        // A cancel: one request, a fresh store in its own transaction, counted for GET /stats; save what
-        // changed at the end, and commit only a 2xx answer.
+        // A cancel or a special-request edit: one request, a fresh store in its own transaction, counted for
+        // GET /stats; save what changed at the end, and commit a 2xx answer. P12c Step 5: and a 409 EditClash,
+        // whose clashes row is the whole point of the answer - every other refusal wrote nothing to keep.
         HotelApi.UnitOfWork unitOfWork = work ->
             transactions.execute(transaction -> {
                 PostgresReservationStore store = new PostgresReservationStore(db, rooms);
                 PostgresIdempotencyStore keys = new PostgresIdempotencyStore(db);
                 var result = work.apply(new BookingService(rooms, new CountingReservationStore(store, stats),
                     new PostgresFrontDesk(db), new OutboxNotificationSender(db), slowStepMs), keys);
-                if (store.wasRefused() || !result.getStatusCode().is2xxSuccessful()) {
+                if (store.wasRefused() || !(result.getStatusCode().is2xxSuccessful() || HotelApi.isClash(result))) {
                     transaction.setRollbackOnly();
                     return result;
                 }

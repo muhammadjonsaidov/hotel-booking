@@ -1,6 +1,7 @@
 package hotelbooking.reservations;
 
 import hotelbooking.rooms.Room;
+import java.util.Map;
 
 public interface ReservationStore {
     public int count();
@@ -30,4 +31,14 @@ public interface ReservationStore {
 
     // Reservations that hold this room (P12c: Pending or Confirmed) and share a night with the stay.
     public int countConfirmed(Room room, DateRange stay);
+
+    // P12c Step 5: the special request and its version, locked until the transaction ends, so two edits of
+    // one booking at the same moment are compared one after the other. null when there is no such reservation.
+    public SpecialRequestState lockSpecialRequest(String id);
+
+    public void writeSpecialRequest(String id, String text, Map<String, Integer> version);
+
+    // Two edits that never saw each other: the stored one stays, and both are kept for the front desk. The
+    // same clash kept twice is one clash.
+    public void keepClash(String id, SpecialRequestState kept, String otherText, Map<String, Integer> otherVersion);
 }

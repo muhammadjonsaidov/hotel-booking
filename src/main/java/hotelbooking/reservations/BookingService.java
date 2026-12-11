@@ -8,7 +8,12 @@ import hotelbooking.rooms.Room;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
+
+import hotelbooking.reservations.SpecialRequestEdit.Outcome;
+import hotelbooking.reservations.Versions.Comparison;
 
 // P12c Step 3: the booking is a saga now (api/BookingSaga), and this service holds its three local steps -
 // hold, confirm, release. The deposit is no longer taken here: the card company is another company's
@@ -94,6 +99,30 @@ public class BookingService {
     public boolean cancel(String reservationId) {
         Reservation reservation = store.find(reservationId);
         return reservation != null && reservation.cancel();
+    }
+
+    // P12c Step 5: compare the version the edit was based on with the stored one, counter by counter.
+    public SpecialRequestEdit editSpecialRequest(String reservationId, String text, Map<String, Integer> basedOn) {
+        SpecialRequestState current = store.lockSpecialRequest(reservationId);
+        if (current == null || current.status() != ReservationStatus.CONFIRMED) return new SpecialRequestEdit(Outcome.NOT_FOUND);
+        if (basedOn.getOrDefault(Versions.MACHINE, 0) > current.version().getOrDefault(Versions.MACHINE, 0)) {
+            return new SpecialRequestEdit(Outcome.AHEAD); // only this machine counts its own changes
+        }
+        Comparison comparison = Versions.compare(basedOn, current.version());
+        if (comparison == Comparison.SAME || comparison == Comparison.NEWER) {
+            Map<String, Integer> version = Versions.advance(basedOn, current.version());
+            store.writeSpecialRequest(reservationId, text, version);
+            return new SpecialRequestEdit(Outcome.APPLIED, text, version);
+        }
+        if (comparison == Comparison.OLDER) {
+            if (Objects.equals(current.text(), text)) {
+                // The same edit again, after its reply was lost: it is already stored.
+                return new SpecialRequestEdit(Outcome.APPLIED, current.text(), current.version());
+            }
+            return new SpecialRequestEdit(Outcome.STALE);
+        }
+        store.keepClash(reservationId, current, text, basedOn);
+        return new SpecialRequestEdit(Outcome.CLASH);
     }
 
     private void pause() {

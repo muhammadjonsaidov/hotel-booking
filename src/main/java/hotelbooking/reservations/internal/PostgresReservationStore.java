@@ -6,21 +6,30 @@ import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.ReservationStatus;
 import hotelbooking.reservations.OverlapRejectedException;
 import hotelbooking.reservations.ReservationStore;
+import hotelbooking.reservations.SpecialRequestState;
 import hotelbooking.rooms.Room;
 import jakarta.persistence.EntityManager;
 
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
 import org.hibernate.Session;
 
 // Keeps reservations in PostgreSQL. Main creates one per request (a unit of work): it remembers
 // the reservations it hands out, and saveChanges writes their changes.
 public class PostgresReservationStore implements ReservationStore {
+    // P12c Step 5: a version is a JSON object of counters in the version column: {"A": 1, "B": 1}.
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final TypeReference<Map<String, Integer>> VERSION = new TypeReference<>() {};
+
     private final EntityManager db;
     private final List<Room> rooms;
     private final Map<ReservationRow, Reservation> loaded = new LinkedHashMap<>();
@@ -120,6 +129,7 @@ public class PostgresReservationStore implements ReservationStore {
         Room room = rooms.stream().filter(candidate -> candidate.number().equals(row.room)).findFirst().orElseThrow();
         Reservation reservation = new Reservation(row.id, new Guest(row.guestName, row.guestEmail), room,
             new DateRange(row.checkIn, row.checkOut), ReservationStatus.fromText(row.status));
+        reservation.setSpecialRequest(row.specialRequest, row.version == null ? Map.of() : JSON.readValue(row.version, VERSION));
         loaded.put(row, reservation);
         return reservation;
     }
@@ -141,5 +151,49 @@ public class PostgresReservationStore implements ReservationStore {
     public void saveChanges() {
         loaded.forEach((row, reservation) -> row.status = reservation.status().text());
         db.flush();
+    }
+
+    // P12c Step 5. FOR UPDATE: two edits of one booking at the same moment are compared one after the other,
+    // each against what the other left - never both against the same old version.
+    @Override
+    public SpecialRequestState lockSpecialRequest(String id) {
+        return db.unwrap(Session.class).doReturningWork(connection -> {
+            try (PreparedStatement select = connection.prepareStatement(
+                    "SELECT status, special_request, version::text AS version FROM reservations WHERE id = ? FOR UPDATE")) {
+                select.setString(1, id);
+                try (ResultSet row = select.executeQuery()) {
+                    if (!row.next()) return null;
+                    return new SpecialRequestState(ReservationStatus.fromText(row.getString("status")),
+                        row.getString("special_request"), JSON.readValue(row.getString("version"), VERSION));
+                }
+            }
+        });
+    }
+
+    @Override
+    public void writeSpecialRequest(String id, String text, Map<String, Integer> version) {
+        update("UPDATE reservations SET special_request = ?, version = CAST(? AS jsonb) WHERE id = ?",
+            text, JSON.writeValueAsString(version), id);
+    }
+
+    // ON CONFLICT DO NOTHING: the tablet sending the same edit twice is still one clash.
+    @Override
+    public void keepClash(String id, SpecialRequestState kept, String otherText, Map<String, Integer> otherVersion) {
+        update("""
+                INSERT INTO clashes (reservation_id, kept_request, kept_version, other_request, other_version)
+                VALUES (?, ?, CAST(? AS jsonb), ?, CAST(? AS jsonb)) ON CONFLICT DO NOTHING""",
+            id, kept.text(), JSON.writeValueAsString(kept.version()), otherText, JSON.writeValueAsString(otherVersion));
+    }
+
+    // One statement on the transaction's connection, in plain JDBC like save.
+    private void update(String sql, String... values) {
+        db.unwrap(Session.class).doWork(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                for (int index = 0; index < values.length; index++) {
+                    statement.setString(index + 1, values[index]);
+                }
+                statement.executeUpdate();
+            }
+        });
     }
 }

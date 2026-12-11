@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -54,6 +55,7 @@ import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.OverlapRejectedException;
 import hotelbooking.reservations.Reservation;
 import hotelbooking.reservations.internal.InMemoryIdempotencyStore;
+import hotelbooking.reservations.internal.InMemoryReservationStore.Clash;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
@@ -443,7 +445,7 @@ class ApiTests {
         app.perform(get("/reservations/R101"))
             .andExpect(status().isOk())
             .andExpect(content().string("""
-                {"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}"""));
+                {"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed","specialRequest":null,"version":{}}"""));
         app.perform(get("/reservations/R999"))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.title").value("NotFound"));
@@ -556,5 +558,48 @@ class ApiTests {
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.title").value("BookingInProgress"))
             .andExpect(header().string("Retry-After", "1"));
+    }
+
+    // ---------------------------------------------------------------- P12c Step 5: the special request
+
+    // A PUT of R101's special request, based on the version given as JSON.
+    static MockHttpServletRequestBuilder editRequest(String text, String basedOn) {
+        return put("/reservations/R101/special-request").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"specialRequest\":\"" + text + "\",\"basedOn\":" + basedOn + "}");
+    }
+
+    @Test
+    void an_edit_based_on_the_stored_version_is_accepted_and_counted() throws Exception {
+        MockMvc app = newApp();
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+        app.perform(editRequest("late checkout", "{}"))
+            .andExpect(status().isOk())
+            .andExpect(content().string("""
+                {"id":"R101","specialRequest":"late checkout","version":{"A":1}}"""));
+    }
+
+    @Test
+    void an_edit_based_on_an_older_version_is_refused() throws Exception {
+        MockMvc app = newApp();
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+        app.perform(editRequest("late checkout", "{}"));
+        // Read before the late checkout was saved.
+        app.perform(editRequest("early check-in", "{}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.title").value("VersionStale"));
+    }
+
+    @Test
+    void two_edits_that_never_saw_each_other_are_both_kept() throws Exception {
+        InMemoryReservationStore store = new InMemoryReservationStore();
+        MockMvc app = newApp(store);
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA));
+        app.perform(editRequest("late checkout", "{}")); // machine A: now {"A": 1}
+        // The tablet, machine B, offline.
+        app.perform(editRequest("extra bed", "{\"B\":1}"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.title").value("EditClash"));
+        assertEquals(List.of(new Clash("R101", "late checkout", Map.of("A", 1), "extra bed", Map.of("B", 1))), store.clashes());
+        app.perform(get("/reservations/R101")).andExpect(jsonPath("$.specialRequest").value("late checkout"));
     }
 }

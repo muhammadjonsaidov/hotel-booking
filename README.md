@@ -11,7 +11,7 @@ Guests search for free rooms, book a stay (paying a deposit), read their booking
 You need **JDK 25** and **Docker**. The Gradle wrapper is included; the first build downloads Gradle and the dependencies.
 
 ```sh
-./gradlew test                    # 42 checks, no Docker needed
+./gradlew test                    # 49 checks, no Docker needed
 docker compose up -d --wait       # PostgreSQL, its read replica, the card company's database, the Redis cache and the message broker
 ./gradlew bootRun                 # the web app on http://localhost:5080
 ```
@@ -39,6 +39,7 @@ The hotel has two rooms, R7 (Standard) and R8 (Deluxe). These rules hold everywh
 - **A booking gets an id** such as `R101`, and the guest can read it back.
 - **Cancelling keeps the history.** The reservation becomes Cancelled and its nights are free again.
 - **A confirmation is part of its booking.** It is written in the same commit (the outbox), so a booking is never confirmed without one; `notificationFailed` is always `false`.
+- **Two edits of a special request never silently overwrite each other.** Each edit carries the version it was based on - one counter per machine (the app is A; the front desk's tablet, when offline, is B). An edit that missed a stored change is refused (`VersionStale`); two that never saw each other are both kept in `clashes` for the front desk (`EditClash`), never decided by a clock.
 - **A booking can be retried safely.** Send the same `Idempotency-Key` on every attempt and at most one booking is made, and one deposit taken. A repeat that arrives while the first attempt is still running is told `409 BookingInProgress`.
 - **Every booking takes a deposit of 120 EUR a night** from the guest's card, through the card company. A guest whose card is declined is refused with `402 DepositDeclined`, and the held room is let go. A room that goes out of service while the deposit is taken is `409 RoomWithdrawn`, and a card company that does not answer is `503 DepositUnconfirmed`; in both cases the deposit is refunded. The deposit is not given back on a guest's own cancel.
 
@@ -51,6 +52,7 @@ The full contract is [docs/openapi.yaml](docs/openapi.yaml), which the running a
 | Request | Purpose | Answers |
 | --- | --- | --- |
 | `GET /rooms/availability?checkIn=&checkOut=[&limit=&after=]` | Free rooms for a stay, in pages | `200`, `400 InvalidDates / InvalidRequest` |
+| `PUT /reservations/{id}/special-request` | Change the guest's special request, saying which version it was based on (`{"specialRequest":"late checkout","basedOn":{}}`) | `200` with the new version, `400`, `404`, `409 VersionStale` / `EditClash` |
 | `POST /reservations` | Book a stay and take its deposit (hold, charge, confirm). Optional `Idempotency-Key` header | `201`, `400`, `402 DepositDeclined`, `409 Unavailable` / `RoomWithdrawn` / `BookingInProgress`, `422 IdempotencyKeyReused`, `503 DepositUnconfirmed` |
 | `GET /reservations/{id}` | The guest's booking page: Confirmed or Cancelled | `200`, `404 NotFound` |
 | `DELETE /reservations/{id}` | Cancel a Confirmed reservation | `204`, `404 NotFound` |
@@ -96,7 +98,7 @@ Reservations uses only the other modules' public contracts. Notifications receiv
 
 | Component | Port | Holds | If it is lost |
 | --- | --- | --- | --- |
-| PostgreSQL primary (`db`) | 5432 | Rooms (with the front desk's `in_service`), reservations, idempotency keys, the saga's `saga_runs`, the `outbox` of emails owed and the `emails` already handled: the source of truth for bookings | Bookings are lost. It must survive. |
+| PostgreSQL primary (`db`) | 5432 | Rooms (with the front desk's `in_service`), reservations, idempotency keys, the saga's `saga_runs`, the special requests' `clashes`, the `outbox` of emails owed and the `emails` already handled: the source of truth for bookings | Bookings are lost. It must survive. |
 | PostgreSQL card company (`payments`) | 5434 | The guests' card `accounts` and what was decided for every request id (`charges`); commits every call at once | Charges and refunds are lost, and no booking can be made (503). In real life it is another company's system. |
 | PostgreSQL replica (`replica`) | 5433 | A streaming copy of the primary, read-only and a moment behind | Reads fall back to the primary. Bookings never need it. |
 | Redis (`cache`) | 6379 | Copies of search answers, for 30 seconds | Searches go to the database. Nothing is lost. |
@@ -207,14 +209,15 @@ SELECT request_id, kind, amount FROM charges ORDER BY request_id;               
 
 ## Tests
 
-`./gradlew test` runs 42 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
+`./gradlew test` runs 49 checks in seconds, without Docker. The HTML report is in `build/reports/tests/test/index.html`.
 
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `BookingServiceTests` | 5 | Acceptance, overlap refusal, adjacent stays, invalid dates, cancellation - every booking through the saga |
 | `BookingNotificationTests` | 3 | Confirmation ids, a confirmation that cannot be written failing the booking, SMS |
 | `ArchitectureTests` | 3 | Module boundaries: Reservations uses no other module's internals; Rooms depends on no module; Payments and Notifications do not depend on Reservations |
-| `ApiTests` | 23 | The HTTP API through MockMvc, with in-memory stores (see below) |
+| `ApiTests` | 26 | The HTTP API through MockMvc, with in-memory stores (see below) |
+| `VersionTests` | 4 | Comparing two version vectors: the same, older, newer (and the version after it), and a clash when neither saw the other |
 | `SagaTests` | 5 | The saga on a hotel and card company in memory: a booking that goes well ends done with one charge; a declined deposit lets the room go and frees the key; a room taken out of service is refunded and let go; a refund the card refuses leaves the run stuck for a person; a run resumed after a crash charges the card once |
 | `OutboxTests` | 3 | The relay publishes before it marks; a relay killed before marking publishes the note again; a note handed over twice is emailed once |
 
@@ -226,6 +229,7 @@ The `ApiTests`, grouped by concern:
 - **Safe retries (4):** the same key twice makes one booking with the same id, the same key on a different request answers 422, two keys make two bookings, and the retry helper stops at its deadline.
 - **Read replica (5), with a replica that can be made to fall behind:** a booking can be read back, a guest sees their own booking while the replica is behind, a client that has not written reads the replica, reads return to the replica after the 5-second window, and a search the replica answered just after a booking is not cached.
 - **Saga answers (1):** a repeat with the same key while the first attempt is unfinished (the app died after the charge) is told 409 BookingInProgress with `Retry-After: 1`.
+- **Special request (3):** an edit based on the stored version is stored and counted (`{"A":1}`), one based on an older version is refused as VersionStale, and two edits that never saw each other are both kept as a clash while the reservation keeps the first.
 - **Deposit (2):** a booking takes its deposit (240 for two nights, under charge id `c-R101`), and a declined deposit takes nothing and leaves the held reservation Cancelled.
 
 The architecture rules were proven to bite: making `BookingService` reference the internal email sender failed the expected rule while the behaviour tests still passed.
@@ -238,7 +242,7 @@ The [documentation index](docs/README.md) describes every document. In short:
 | --- | --- |
 | [`docs/design/`](docs/design) | Requirements, quality scenarios, business contexts and the running design notes |
 | [`docs/adr/`](docs/adr) | Seven architecture decision records, each with its context, consequences and rejected options |
-| [`docs/measurements/`](docs/measurements) | Capacity estimate, API check, cache experiment, race interleaving, queue trace, replica lag, two databases traced by hand, the cost of two-phase commit, the outbox trace, the saga trace |
+| [`docs/measurements/`](docs/measurements) | Capacity estimate, API check, cache experiment, race interleaving, queue trace, replica lag, two databases traced by hand, the cost of two-phase commit, the outbox trace, the saga trace, the clash report |
 | [`docs/notes/`](docs/notes) | Lecture notes behind the decisions |
 | [`docs/activitysheets/`](docs/activitysheets) | The original session tasks, P03 to P12c |
 
@@ -260,4 +264,4 @@ Plus the [API contract](docs/openapi.yaml), [diagrams](docs/diagrams.drawio) (op
 | 10 | P12 | A streaming read replica, its lag measured, read-your-writes for 5 s, the replica stopped with and without synchronous commit | ADR-006 |
 | — | After P12 | Stale replica answers kept out of the cache, hourly key cleanup, replica read timeout and rest period | ADR-005, ADR-006 |
 | 11 | P12b | A payments database and a deposit with every booking, committed with the hotel database by two-phase commit; the coordinator killed between the phases and finished by hand; its cost measured; confirmations sent only after the commit | ADR-007 |
-| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service; the booking made a saga - hold, charge a card company, confirm - with amends for a refused step, replacing two-phase commit; the app killed after a charge and the booking recovered at start, to stuck in the in-tray when the refund is refused | — |
+| 12 | P12c | The confirmation lost to a killed app, then kept in an outbox in the booking's transaction, published to a Redis broker by a relay and emailed once by an email service; the booking made a saga - hold, charge a card company, confirm - with amends for a refused step, replacing two-phase commit; the app killed after a charge and the booking recovered at start, to stuck in the in-tray when the refund is refused; version vectors on the guest's special request, with clashes kept for the front desk | — |

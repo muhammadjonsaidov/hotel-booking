@@ -11,6 +11,7 @@ import hotelbooking.reservations.DateRange;
 import hotelbooking.reservations.Guest;
 import hotelbooking.reservations.IdempotencyStore;
 import hotelbooking.reservations.Reservation;
+import hotelbooking.reservations.SpecialRequestEdit;
 import hotelbooking.rooms.Room;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.HexFormat;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
@@ -39,6 +41,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -65,7 +68,18 @@ public class HotelApi {
     record Availability(String checkIn, String checkOut, List<RoomJson> rooms, String next) {}
     record Booked(String id, String status, boolean notificationFailed) {}
     // P12: one reservation, as the guest's booking page shows it.
-    record ReservationJson(String id, String room, String checkIn, String checkOut, String status) {}
+    // P12c Step 5: with the special request (null: nothing) and its version, which an edit sends back as basedOn.
+    record ReservationJson(String id, String room, String checkIn, String checkOut, String status,
+                           String specialRequest, Map<String, Integer> version) {}
+    // P12c Step 5: the special request as an edit left it.
+    record SpecialRequestJson(String id, String specialRequest, Map<String, Integer> version) {}
+    // P12c Step 5: what a special-request body asked for - the text, and the version it was based on.
+    record EditRequest(String text, Map<String, Integer> basedOn) {}
+
+    // The column's own limit: 1 to 200 characters, or null for nothing.
+    static final int SPECIAL_REQUEST_LIMIT = 200;
+    static final String EDIT_DETAIL = "The body must be JSON with specialRequest (1 to 200 characters, or null) and basedOn, "
+        + "the version you read: an object of whole numbers, 0 or more, such as {\"A\":1}.";
 
     // P12: which database answered a read, primary or replica. A search Redis answered has none.
     public static final String READ_FROM_HEADER = "Hotel-Read-From";
@@ -268,7 +282,7 @@ public class HotelApi {
             if (found == null) return problem(404, "NotFound", "There is no reservation " + id + ".");
             return ResponseEntity.ok(new ReservationJson(found.id(), found.room().number(),
                 found.stay().checkIn().toString(), found.stay().checkOut().toString(),
-                found.status().text()));
+                found.status().text(), found.specialRequest(), found.version()));
         }));
     }
 
@@ -285,9 +299,63 @@ public class HotelApi {
         return answer;
     }
 
-    // A body that is not JSON at all.
+    // P12c Step 5: a 409 EditClash kept both edits in the clashes table, so its transaction must commit.
+    public static boolean isClash(ResponseEntity<?> answer) {
+        return answer.getBody() instanceof Problem problem && problem.title().equals("EditClash");
+    }
+
+    // P12c Step 5: what happened to one special-request edit.
+    static ResponseEntity<?> editToHttp(SpecialRequestEdit edit, String reservationId) {
+        return switch (edit.outcome()) {
+            case APPLIED -> ResponseEntity.ok(new SpecialRequestJson(reservationId, edit.text(), edit.version()));
+            case STALE -> problem(409, "VersionStale", "Your copy is older than the reservation's: read it again, then make "
+                + "your change.");
+            case CLASH -> problem(409, "EditClash", "This change and the reservation's were made without seeing each other. "
+                + "Both are kept; the front desk will decide.");
+            case AHEAD -> problem(400, "InvalidRequest", "basedOn counts changes on machine A that machine A never made.");
+            case NOT_FOUND -> problem(404, "NotFound", "There is no confirmed reservation " + reservationId + ".");
+        };
+    }
+
+    // The special request and the version it was based on, or null if the body is not that.
+    static EditRequest parseEdit(Map<String, Object> body) {
+        if (body == null || !body.containsKey("specialRequest") || !body.containsKey("basedOn")) return null;
+        Object text = body.get("specialRequest");
+        // null is the only way to say "nothing": an empty text is refused, not stored as a second "nothing".
+        // The length counts characters as the database does, so a letter outside the basic plane counts once.
+        if (text != null && (!(text instanceof String request) || request.isEmpty()
+                || request.codePointCount(0, request.length()) > SPECIAL_REQUEST_LIMIT)) {
+            return null;
+        }
+        if (!(body.get("basedOn") instanceof Map<?, ?> basedOn)) return null;
+        Map<String, Integer> version = new TreeMap<>();
+        for (Map.Entry<?, ?> counter : basedOn.entrySet()) {
+            // A counter is a 32-bit whole number (format: int32), never negative. Jackson reads a number past
+            // 2147483647 as a Long and one with a point as a Double, so neither is an Integer here.
+            if (!(counter.getValue() instanceof Integer count) || count < 0) return null;
+            version.put(String.valueOf(counter.getKey()), count);
+        }
+        return new EditRequest((String) text, version);
+    }
+
+    // P12c Step 5: the guest's special request, with the version it was based on.
+    @PutMapping("/reservations/{id}/special-request")
+    public ResponseEntity<?> updateSpecialRequest(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body,
+                                                  HttpServletResponse response) {
+        EditRequest edit = parseEdit(body);
+        if (edit == null) return problem(400, "InvalidRequest", EDIT_DETAIL);
+        ResponseEntity<?> answer = unitOfWork.run((service, keys) ->
+            editToHttp(service.editSpecialRequest(id, edit.text(), edit.basedOn()), id));
+        if (answer.getStatusCode().value() == 200) {
+            noteWrite();
+            ownWrites.remember(response); // P12: her next read must show her new version, not the replica's old one
+        }
+        return answer;
+    }
+
+    // A body that is not JSON at all never reaches an endpoint, so the detail is chosen here, by path.
     @ExceptionHandler({HttpMessageNotReadableException.class, HttpMediaTypeNotSupportedException.class})
-    public ResponseEntity<?> notJson() {
-        return problem(400, "InvalidRequest", BODY_DETAIL);
+    public ResponseEntity<?> notJson(HttpServletRequest request) {
+        return problem(400, "InvalidRequest", request.getRequestURI().endsWith("/special-request") ? EDIT_DETAIL : BODY_DETAIL);
     }
 }

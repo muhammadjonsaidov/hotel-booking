@@ -26,6 +26,10 @@ CREATE TABLE reservations (
     -- P12c Step 3: a reservation is born Pending while the saga takes the deposit. Pending holds the
     -- room exactly as Confirmed does - the semantic lock.
     status      text NOT NULL CHECK (status IN ('Pending', 'Confirmed', 'Cancelled')),
+    -- P12c Step 5: what the guest asked for (NULL: nothing), and its version vector - one counter per
+    -- machine that changed it. The hotel app is machine A; the front desk's tablet, offline, is B.
+    special_request text CHECK (char_length(special_request) BETWEEN 1 AND 200),
+    version     jsonb NOT NULL DEFAULT '{}',
     CHECK (check_out > check_in),
 
     CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
@@ -93,4 +97,18 @@ CREATE TABLE saga_runs (
     outcome        text CHECK (outcome IN ('Booked', 'DepositDeclined', 'RoomWithdrawn', 'DepositUnconfirmed')),
     note           text,
     updated_at     timestamptz NOT NULL DEFAULT now()
+);
+
+-- P12c Step 5: two edits of one special request made without seeing each other - neither version is at or
+-- below the other. Both are kept here, and the front desk decides; the reservation keeps the one it had.
+-- The same edit sent twice is still one clash.
+CREATE TABLE clashes (
+    id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    reservation_id text NOT NULL,
+    kept_request   text,
+    kept_version   jsonb NOT NULL,
+    other_request  text,
+    other_version  jsonb NOT NULL,
+    noticed_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE NULLS NOT DISTINCT (reservation_id, other_version, other_request)
 );

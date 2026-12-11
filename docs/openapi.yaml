@@ -89,6 +89,42 @@ paths:
         "503":
           $ref: "#/components/responses/Problem"
           description: DepositUnconfirmed (1.6.0) when the card company did not answer. Nothing is booked - the reservation is Cancelled - and any deposit it took is refunded. (NotBooked, from 1.5.0, is no longer sent - the two-phase commit it reported is gone - but keeps its meaning, nothing was taken.)
+  /reservations/{id}/special-request:
+    put:
+      operationId: updateSpecialRequest
+      summary: Change the guest's special request (1.6.0)
+      description: The body says which version of the special request the change was based on - the version a GET of the reservation returned. The app compares it with the stored version counter by counter (one counter per machine; the app is machine A). The same, or newer - stored and counted, 200. Older - the change missed a stored one, 409 VersionStale. Neither - the two were made without seeing each other, 409 EditClash, and both are kept for the front desk while the reservation keeps the one it had. The same change sent again after its reply was lost answers 200.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpecialRequestEdit" }
+            example: { specialRequest: late checkout, basedOn: {} }
+      responses:
+        "200":
+          description: Stored. The version now stored, to send as basedOn next time.
+          headers:
+            Set-Cookie:
+              description: hotel-wrote-at, for 5 seconds, so the guest's next read shows the new version.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialRequest" }
+              example: { id: R101, specialRequest: late checkout, version: { A: 1 } }
+        "400":
+          $ref: "#/components/responses/Problem"
+          description: InvalidRequest when the body is not specialRequest (1 to 200 characters, or null for nothing) and basedOn (an object of whole numbers, 0 or more), or when basedOn counts changes on machine A that machine A never made.
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: NotFound when there is no Confirmed reservation with this id.
+        "409":
+          $ref: "#/components/responses/Problem"
+          description: VersionStale when the change was based on an older version - read the reservation again, then make the change. EditClash when the change and the stored one were made without seeing each other - both are kept, and the front desk decides.
   /reservations/{id}:
     get:
       operationId: getReservation
@@ -177,13 +213,15 @@ components:
         checkOut: { type: string, format: date, minLength: 1 }
     ReservationDetails:
       type: object
-      required: [id, room, checkIn, checkOut, status]
+      required: [id, room, checkIn, checkOut, status, specialRequest, version]
       properties:
         id: { type: string, example: R101 }
         room: { type: string, example: R7 }
         checkIn: { type: string, format: date }
         checkOut: { type: string, format: date }
         status: { type: string, enum: [Pending, Confirmed, Cancelled], description: Pending (1.6.0) while the booking is still being made - the room is held. }
+        specialRequest: { type: [string, "null"], description: "1.6.0: what the guest asked for; null - nothing." }
+        version: { $ref: "#/components/schemas/Version" }
     Reservation:
       type: object
       required: [id, status, notificationFailed]
@@ -191,13 +229,30 @@ components:
         id: { type: string, example: R101 }
         status: { type: string, enum: [Confirmed] }
         notificationFailed: { type: boolean, description: Always false since 1.6.0. }
+    Version:
+      type: object
+      description: "1.6.0: one counter per machine that changed the special request, such as {\"A\": 1, \"B\": 1}. A machine missing counts as 0."
+      additionalProperties: { type: integer, format: int32, minimum: 0 }
+    SpecialRequestEdit:
+      type: object
+      required: [specialRequest, basedOn]
+      properties:
+        specialRequest: { type: [string, "null"], minLength: 1, maxLength: 200 }
+        basedOn: { $ref: "#/components/schemas/Version" }
+    SpecialRequest:
+      type: object
+      required: [id, specialRequest, version]
+      properties:
+        id: { type: string, example: R101 }
+        specialRequest: { type: [string, "null"] }
+        version: { $ref: "#/components/schemas/Version" }
     Problem:
       type: object
       required: [title, status, detail]
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked, RoomWithdrawn, DepositUnconfirmed, BookingInProgress]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked, RoomWithdrawn, DepositUnconfirmed, BookingInProgress, VersionStale, EditClash]
           description: The error's name. Clients compare this value; detail is for people. New titles can be added in a later version, so treat a title you do not know as a generic error for its status code.
         status: { type: integer }
         detail: { type: string }
