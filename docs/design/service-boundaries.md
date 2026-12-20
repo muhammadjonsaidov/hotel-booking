@@ -61,3 +61,15 @@ Drawn on the page "Service boundaries" in [diagrams.drawio](../diagrams.drawio).
 On the wrong side of the line: `emails`. The email service writes it, but it sits in the booking team's database, next to `reservations`. Nothing in the code stops either side from reading or changing the other's tables: the three architecture tests guard packages, not tables.
 
 The outbox is the booking team's even though its code lives in Notifications: it has to commit with the reservation, or the email owed after a crash is lost again (P12c Step 1).
+
+## What fails with what
+
+Both failures caused on the running app, 20 December 2026. Our request files book 14-16 November, not the sheet's 20-22.
+
+- **Broker stopped (an event):** Nora's booking of R8, R102, was answered `201` Confirmed in 0.018 s. Note 9002 waited unsent in the outbox while the relay and the email service printed "the broker did not answer - trying again every second". About 2 s after `docker compose start broker` the relay published it, marked it sent, and the email service recorded it ("Email for R102 sent (note 9002)"). The broker is **not** in the booking's failure domain: the email's failure stayed on its side of the line.
+- **Card company stopped (a call):** her second booking, R7 as R103, was answered `503 DepositUnconfirmed` after 4.0 s - two 2-second waits for a payments connection, one for the charge `c-R103` and one for the refund `r-R103` the saga tries straight after. R103 was Cancelled at once (R7 was free again in the search) and its run left `compensating`. Starting the card company changed nothing; restarting the app printed `Recovery: R103 was compensating, now compensated.`, and the card company now holds `c-R103` as a `void` of 0.00 - Nora's balance is 260.00, the deposit for R102 only. Because the booking waits for its answer, the card company **is** in the booking's failure domain.
+
+| Crossing | Kind | Far side down | The booking | The guest is told |
+| --- | --- | --- | --- | --- |
+| booking -> email | event | broker stopped | R102 Confirmed; note 9002 unsent in the outbox | `201` in 0.018 s; the email about 2 s after the broker came back |
+| booking -> card company | call | card company stopped | R103 Cancelled at once; the refund owed until the next start | `503 DepositUnconfirmed` after 4.0 s |

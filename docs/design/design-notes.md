@@ -392,3 +392,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 
 - Added the page "Service boundaries" to `docs/diagrams.drawio`: the booking team's three capabilities and the marketing team's one, the card company reached by a call, the broker by events, and `emails` marked red in the booking team's database with a line to where it belongs.
 - Owners table in [service-boundaries.md](service-boundaries.md). Our additions: the saga lives in `api/`, outside the four modules; `CardCompany`'s Postgres implementation is our stand-in for the other company; and the architecture tests guard packages, not tables, so nothing yet stops another module from writing `emails`.
+
+## Step 4: call or event
+
+- Broker stopped: R102 `201` in 0.018 s, note 9002 unsent until about 2 s after the broker came back, then emailed. Card company stopped: R103 `503 DepositUnconfirmed` in 4.0 s, Cancelled at once, `compensating` until the app restarted and voided `c-R103`. Recorded in [service-boundaries.md](service-boundaries.md).
+- Ours took 4.0 s, not the sheet's 6: the payments pool waits 2 s for a connection (`Main`), once for the charge and once for the refund the saga tries straight after.
+- The in-tray is empty after the restart; Nora's balance 260.00, one charge (R102) and one void (R103).
