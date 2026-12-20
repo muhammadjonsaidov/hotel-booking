@@ -381,3 +381,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - Booked Maya's R7 on empty databases (`201`, R101) and read every store: 7 tables in the hotel database, 2 at the card company, one note in the broker, three kinds of key in the cache. The inventory is in [service-boundaries.md](service-boundaries.md).
 - Our additions to the sheet's table: the cache's `availability:written-at` key (the P12 fix), and a fifth writer to the hotel database - the hourly thread that deletes idempotency keys older than 24 h (the fix after P11).
 - In the code, `saga_runs` is written from `api/` and the outbox row from the Notifications module, both inside the booking's transaction; `emails` is written only by the email service.
+
+## Step 2: one change, three ways
+
+- Followed two changes through a monolith, our modular monolith and microservices, in [service-boundaries.md](service-boundaries.md): the weekly email rewrite and the monthly overlap rule.
+- Only the email change gains from a separate program; the overlap rule restarts the bookings in all three ways, because it lives in the part that takes them.
+- Found in our code: an email change that needs new data also changes the note's payload, which the saga writes - the note is the contract between the two teams.

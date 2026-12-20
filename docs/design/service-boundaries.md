@@ -20,3 +20,29 @@ Found by booking once on empty databases (Maya, R7, 12-14 November, no Idempoten
 | broker | Docker, port 6380 | the stream `notes`: one entry, note 9001, `BookingConfirmed`, R101 | the relay |
 
 Four parts of one program write to the hotel database: the API, the saga, the relay and the email service - five with the key-cleanup thread. Only `emails` belongs to none of the booking's parts: the email service is the one writer whose work does not have to happen for a booking to be made.
+
+## One change, three ways
+
+### Marketing rewrites the confirmation email (weekly)
+
+| What happens | Monolith | Modular monolith (today) | Microservices |
+| --- | --- | --- | --- |
+| Which code changes | The email code, and anything else that touches it - nothing stops other code from calling it | Only the Notifications module; the checks prove nothing else uses its insides | Only the notification service |
+| What is released | The whole app | The whole app | The notification service alone |
+| What restarts | The API, the saga, the relay, the email loop | The same: they are one process | The notification service; bookings keep running |
+| Who must agree on the day | Everybody | The booking team and marketing | Marketing alone |
+| What a mistake can stop | Anything | Anything that brings the process down | Emails, which can wait (Step 4) |
+
+In our app the wording lives in `notifications/internal/EmailService`. A new wording touches only that file. A spa link that needs data the note does not carry (today: room, dates, guest email, reservation id) would also change the note's payload, which the saga writes - then the booking team is in the change after all.
+
+### The booking team changes the rule for overlapping stays (monthly)
+
+| What happens | Monolith | Modular monolith (today) | Microservices |
+| --- | --- | --- | --- |
+| Which code changes | The booking code, and any other code that checks dates on its own - nothing shows where that is | The Reservations module (`BookingService`, `DateRange`, both stores) and the `reservations_no_overlap` constraint in `db/init.sql` and the running database | The reservation service and its own database's constraint |
+| What is released | The whole app | The whole app | The reservation service alone |
+| What restarts | Everything: the API, the saga, the relay, the email loop | The same: they are one process | The reservation service - which is the part that takes bookings, so bookings stop for the restart anyway; emails and the card company keep running |
+| Who must agree on the day | Everybody | The booking team and marketing | The booking team alone |
+| What a mistake can stop | Anything | Anything that brings the process down | Bookings - the very thing the change is about, in every way |
+
+Microservices help the email change only: it lives in a part the booking does not need in order to finish, so a separate program spares the bookings a restart every week. The overlap rule lives in the part that takes bookings, so the bookings restart in all three ways, and splitting spares only the email loop - once a month.
