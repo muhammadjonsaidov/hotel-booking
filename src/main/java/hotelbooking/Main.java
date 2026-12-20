@@ -76,9 +76,6 @@ import org.springframework.boot.data.redis.autoconfigure.LettuceClientConfigurat
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
-import org.springframework.dao.QueryTimeoutException;
-import org.springframework.data.redis.RedisConnectionFailureException;
-import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
@@ -217,17 +214,10 @@ public class Main {
             store.saveChanges();
         });
         /*
-         * P12c: the search cache never decides a booking. An unreachable cache is logged and skipped; the stale
-         * entry expires within 30 s. Only cache-client failures (these three Spring Data Redis types) are caught.
+         * P12c: the search cache never decides a booking. Fix after P13: AvailabilityCache logs and skips an
+         * unreachable cache itself, for the saga and the API alike; a stale entry expires within 30 s.
          */
-        Runnable roomsChanged = () -> {
-            try {
-                cache.invalidate();
-            } catch (RedisConnectionFailureException | QueryTimeoutException | RedisSystemException cacheFailure) {
-                System.out.println("Search cache: not cleared - a search can be up to 30 seconds old.");
-            }
-        };
-        BookingSaga saga = new BookingSaga(hotel, card, Main::crashAfterCharge, roomsChanged);
+        BookingSaga saga = new BookingSaga(hotel, card, Main::crashAfterCharge, cache::invalidate);
         /*
          * P12c Step 4: before any request, resume every saga a crash left halfway, from saga_runs, via the request
          * code path so a resumed charge reuses the same charge. The port opens only after all beans are built.

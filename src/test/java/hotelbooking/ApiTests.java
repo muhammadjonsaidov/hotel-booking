@@ -57,6 +57,7 @@ import hotelbooking.reservations.internal.InMemoryReservationStore.Clash;
 import hotelbooking.reservations.internal.InMemoryReservationStore;
 import hotelbooking.rooms.Room;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -99,9 +100,40 @@ class ApiTests {
         }
     }
 
+    /** Fix after P13: a search cache that is down; every command fails as Spring Data Redis reports a timeout. */
+    static class StoppedKeyValueStore implements AvailabilityCache.KeyValueStore {
+        final AtomicInteger calls = new AtomicInteger();
+
+        private RuntimeException down() {
+            calls.incrementAndGet();
+            return new QueryTimeoutException("Redis command timed out");
+        }
+
+        @Override
+        public String get(String key) {
+            throw down();
+        }
+
+        @Override
+        public void set(String key, String value, int ttlSeconds) {
+            throw down();
+        }
+
+        @Override
+        public void increment(String key) {
+            throw down();
+        }
+    }
+
     /** The app wired with in-memory store and cache, driven through MockMvc. */
     static MockMvc newApp() {
         return newApp(new InMemoryReservationStore());
+    }
+
+    /** Fix after P13: takes the search cache's store, so a test can stop it. */
+    static MockMvc newApp(AvailabilityCache.KeyValueStore cacheStore) {
+        return newApp(new InMemoryReservationStore(), false, Clock.systemUTC(),
+            new InMemoryCardCompany(InMemoryCardCompany.STARTING_BALANCES), chargeRequest -> { }, cacheStore);
     }
 
     /** Takes the store so a test can inspect what was saved. */
@@ -133,6 +165,11 @@ class ApiTests {
      */
     static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card,
                           java.util.function.Consumer<String> afterCharge) {
+        return newApp(store, replicaIsBehind, clock, card, afterCharge, new InMemoryKeyValueStore());
+    }
+
+    static MockMvc newApp(InMemoryReservationStore store, boolean replicaIsBehind, Clock clock, InMemoryCardCompany card,
+                          java.util.function.Consumer<String> afterCharge, AvailabilityCache.KeyValueStore cacheStore) {
         Stats stats = new Stats();
         InMemoryFrontDesk desk = new InMemoryFrontDesk();
         BookingService service = new BookingService(ROOMS, new CountingReservationStore(store, stats), desk, new EmailNotificationSender());
@@ -141,7 +178,7 @@ class ApiTests {
             : service;
         InMemoryIdempotencyStore keys = new InMemoryIdempotencyStore(); /* shared for the whole test, like the real table */
         InMemorySagaLog runs = new InMemorySagaLog();
-        AvailabilityCache cache = new AvailabilityCache(new InMemoryKeyValueStore());
+        AvailabilityCache cache = new AvailabilityCache(cacheStore);
         BookingSaga saga = new BookingSaga(work -> work.accept(new HotelWork(service, keys, runs)), card,
             afterCharge, cache::invalidate);
         return MockMvcBuilders.standaloneSetup(new HotelApi(ROOMS, saga,
@@ -238,6 +275,26 @@ class ApiTests {
         app.perform(get(SEARCH)).andExpect(content().string(ONLY_R8));
         app.perform(delete("/reservations/R101")).andExpect(status().isNoContent());
         app.perform(get(SEARCH)).andExpect(content().string(BOTH_FREE));
+    }
+
+    /**
+     * Fix after P13: a stopped search cache changes no answer. P13 Step 5 found a booking that was made, charged
+     * and emailed answered 500; here the booking, the cancel and every search answer as with the cache up, and the
+     * cache is tried once, not once per call (each try waits up to 2 s in the real app).
+     */
+    @Test
+    void a_stopped_search_cache_changes_no_answer() throws Exception {
+        StoppedKeyValueStore stopped = new StoppedKeyValueStore();
+        MockMvc app = newApp(stopped);
+        app.perform(get(SEARCH)).andExpect(status().isOk()).andExpect(content().string(BOTH_FREE));
+        app.perform(post("/reservations").contentType(MediaType.APPLICATION_JSON).content(MAYA))
+            .andExpect(status().isCreated())
+            .andExpect(content().string("""
+                {"id":"R101","status":"Confirmed","notificationFailed":false}"""));
+        app.perform(get(SEARCH)).andExpect(content().string(ONLY_R8));
+        app.perform(delete("/reservations/R101")).andExpect(status().isNoContent());
+        app.perform(get(SEARCH)).andExpect(content().string(BOTH_FREE));
+        assertEquals(1, stopped.calls.get());
     }
 
     /** ---- P09: concurrent bookings */

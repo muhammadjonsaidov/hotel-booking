@@ -410,3 +410,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 
 - Before the notification service could be released alone, the two teams would first have to agree on **the note as a contract**: its fields (reservation id, guest email, room, check-in, check-out), which team may add one, and that none is renamed or removed without both - checked by a contract test on each side.
 - [ADR-009](../adr/adr-009-notifications-service.md) follows the scorecard: Notifications out, everything else in one app; worse on S4 and S6 and on the note contract; reversed if email changes fall to 1 a month or fewer. [ADR-001](../adr/adr-001-modular-monolith.md) now points to it.
+
+# Fixes after P13
+
+- **A stopped search cache no longer turns a made booking into a `500`** (found in P13 Step 5, R105). `AvailabilityCache` now guards every command itself: a failed read is a miss, a failed write is skipped, and after one failure the cache is left alone for 5 s, so a stopped cache costs one wait (up to 2 s), not one per call. The saga's own guard in `Main` is gone - it was the only one, and it caught three exception types; the cache now catches `DataAccessException`, which they all extend. The search was broken the same way and is fixed with it.
+- Test first: `ApiTests.a_stopped_search_cache_changes_no_answer` failed on its first search (`QueryTimeoutException`), then passed - search, book, search, cancel, search all answer as with the cache up, and the cache is tried once. 51 checks green, 0 compiler or doclint warnings.
+- Live, with `docker compose stop cache`: search `200` in 0.004 s, Guest2's R106 `201` in 0.05 s (R105 had been `500` after 6.1 s), cancel `204`, note 9004 emailed; "Search cache: not answering" once, and "answering again" after `docker compose start cache`. The cache restarted with its saved entries, so for up to 30 s a search can still read a copy from before the outage - ADR-002's limit, unchanged.
