@@ -73,3 +73,6 @@ Both failures caused on the running app, 20 December 2026. Our request files boo
 | --- | --- | --- | --- | --- |
 | booking -> email | event | broker stopped | R102 Confirmed; note 9002 unsent in the outbox | `201` in 0.018 s; the email about 2 s after the broker came back |
 | booking -> card company | call | card company stopped | R103 Cancelled at once; the refund owed until the next start | `503 DepositUnconfirmed` after 4.0 s |
+| booking -> search cache (found in Step 5) | call, after the commit | cache stopped | R105 Confirmed, charged and emailed | `500 Internal Server Error` after 6.1 s - a made booking reported as failed |
+
+A third failure, found while checking the scorecard (Step 5): with the search cache stopped, R105 was Confirmed, charged and emailed, and the guest was told `500` after 6.1 s. The cache was meant to sit outside the booking's failure domain ("the search cache never decides a booking"), but the API's after-commit cache writes are not guarded, so it sits inside it.
