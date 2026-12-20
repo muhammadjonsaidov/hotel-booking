@@ -387,3 +387,8 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - Followed two changes through a monolith, our modular monolith and microservices, in [service-boundaries.md](service-boundaries.md): the weekly email rewrite and the monthly overlap rule.
 - Only the email change gains from a separate program; the overlap rule restarts the bookings in all three ways, because it lives in the part that takes them.
 - Found in our code: an email change that needs new data also changes the note's payload, which the saga writes - the note is the contract between the two teams.
+
+## Step 3: who owns what
+
+- Added the page "Service boundaries" to `docs/diagrams.drawio`: the booking team's three capabilities and the marketing team's one, the card company reached by a call, the broker by events, and `emails` marked red in the booking team's database with a line to where it belongs.
+- Owners table in [service-boundaries.md](service-boundaries.md). Our additions: the saga lives in `api/`, outside the four modules; `CardCompany`'s Postgres implementation is our stand-in for the other company; and the architecture tests guard packages, not tables, so nothing yet stops another module from writing `emails`.

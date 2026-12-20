@@ -1,4 +1,4 @@
-<mxfile host="drawio-plugin" modified="2026-11-15T04:16:26.800Z" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36" etag="RBgMDuYEDr8LBO6_ACKA" version="22.1.22" type="embed" pages="8">
+<mxfile host="drawio-plugin" modified="2026-11-15T04:16:26.800Z" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36" etag="RBgMDuYEDr8LBO6_ACKA" version="22.1.22" type="embed" pages="9">
   <diagram id="booking-classes" name="Classes">
     <mxGraphModel dx="927" dy="250" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="1050" background="#f5fafc" math="0" shadow="0">
       <root>
@@ -705,6 +705,99 @@
             <Array as="points">
               <mxPoint x="1630" y="240" />
               <mxPoint x="1630" y="970" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="service-boundaries" name="Service boundaries">
+    <mxGraphModel grid="1" gridSize="10" guides="1" connect="1" arrows="1" page="1" pageScale="1" pageWidth="1800" pageHeight="1100" background="#f5fafc">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="Service boundaries: who owns what, and where the line is crossed" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;text;align=left;fontStyle=1;fontSize=26;strokeColor=none;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="30" width="1700" height="50" />
+        </mxCell>
+        <mxCell id="zone-booking" value="Booking team - releases about once a month" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=1;arcSize=2;strokeWidth=2;dashed=1;dashPattern=8 6;align=left;verticalAlign=top;spacing=14;fontStyle=1;fontSize=20;fillColor=#eef5fb;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="40" y="100" width="900" height="760" />
+        </mxCell>
+        <mxCell id="zone-marketing" value="Marketing team - changes the email every week" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=1;arcSize=2;strokeWidth=2;dashed=1;dashPattern=8 6;align=left;verticalAlign=top;spacing=14;fontStyle=1;fontSize=20;fillColor=#f4f9f1;strokeColor=#3d7542;fontColor=#3d7542;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="1280" y="100" width="480" height="760" />
+        </mxCell>
+        <mxCell id="sell" value="&lt;b&gt;Sell each room once&lt;/b&gt;&lt;br&gt;Modules: Rooms, Reservations&lt;br&gt;Owner: booking team&lt;br&gt;&lt;br&gt;Tables: rooms, reservations, saga_runs, idempotency_keys, clashes" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;fillColor=#d5e8d4;strokeColor=#3d7542;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="80" y="170" width="380" height="230" />
+        </mxCell>
+        <mxCell id="hotel-db" value="&lt;b&gt;db: hotel database&lt;/b&gt; (port 5432)&lt;br&gt;rooms, reservations, saga_runs, idempotency_keys, clashes, outbox - and one table that is not the booking team's:" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;fillColor=#f5fafc;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="560" y="170" width="340" height="300" />
+        </mxCell>
+        <mxCell id="emails-today" value="&lt;b&gt;emails&lt;/b&gt; - written by the email service" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=3;strokeColor=#c0392b;fontColor=#c0392b;fillColor=#fdecea;align=center;verticalAlign=middle;fontSize=16;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="590" y="390" width="280" height="50" />
+        </mxCell>
+        <mxCell id="deposits" value="&lt;b&gt;Take and refund deposits&lt;/b&gt;&lt;br&gt;Module: Payments&lt;br&gt;Owner: booking team&lt;br&gt;&lt;br&gt;Tables: none - the card company owns the money; saga_runs keeps the charge id" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="80" y="500" width="380" height="220" />
+        </mxCell>
+        <mxCell id="owed" value="&lt;b&gt;Remember that an email is owed&lt;/b&gt;&lt;br&gt;The outbox and its relay (code in Notifications)&lt;br&gt;Owner: booking team&lt;br&gt;&lt;br&gt;Table: outbox - commits with the reservation" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="560" y="520" width="340" height="220" />
+        </mxCell>
+        <mxCell id="card" value="&lt;b&gt;Card company&lt;/b&gt; (payments, port 5434)&lt;br&gt;Another company: accounts, charges" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;fillColor=#f5fafc;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="80" y="920" width="380" height="110" />
+        </mxCell>
+        <mxCell id="broker" value="&lt;b&gt;Broker&lt;/b&gt; (port 6380)&lt;br&gt;stream notes:&lt;br&gt;the hand-over point" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;align=center;fillColor=#f5fafc;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="980" y="920" width="260" height="120" />
+        </mxCell>
+        <mxCell id="emails-home" value="&lt;b&gt;Where emails belongs&lt;/b&gt;&lt;br&gt;with the email service, written by nobody else" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;dashed=1;dashPattern=8 6;strokeColor=#c0392b;fontColor=#c0392b;align=center;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="1320" y="170" width="400" height="140" />
+        </mxCell>
+        <mxCell id="tell" value="&lt;b&gt;Tell the guest&lt;/b&gt;&lt;br&gt;Module: Notifications (the email service)&lt;br&gt;Owner: marketing team&lt;br&gt;&lt;br&gt;Table: emails - kept today in the booking team's database" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;fillColor=#d5e8d4;strokeColor=#3d7542;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="1320" y="480" width="400" height="220" />
+        </mxCell>
+        <mxCell id="legend" value="&lt;b&gt;Legend&lt;/b&gt;&lt;br&gt;Solid arrow: a call - the caller waits for the answer.&lt;br&gt;Dotted green arrow: an event - nobody waits.&lt;br&gt;Red: &lt;b&gt;emails&lt;/b&gt;, the one table on the wrong side of a line." style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;rounded=0;strokeWidth=2;align=left;verticalAlign=top;spacing=18;fillColor=#ffffff;fontSize=16;strokeColor=#9aa9b5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="1300" y="920" width="460" height="150" />
+        </mxCell>
+        <mxCell id="e-deposit" value="Call, in process:&lt;br&gt;take the deposit" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=0;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="sell" target="deposits">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e-charge" value="Call: charge c-R&amp;lt;n&amp;gt; or refund r-R&amp;lt;n&amp;gt;&lt;br&gt;- waits for the answer" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=0;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="deposits" target="card">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="e-owed" value="Same&lt;br&gt;transaction&lt;br&gt;as the&lt;br&gt;confirm" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=0;fontSize=14;exitX=1;exitY=0.87;entryX=0;entryY=0.5;" edge="1" parent="1" source="sell" target="owed">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="510" y="370" />
+              <mxPoint x="510" y="630" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-publish" value="Event: the relay&lt;br&gt;publishes the note" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=1;dashPattern=1 4;strokeColor=#3d7542;fontColor=#3d7542;exitX=0.5;exitY=1;entryX=0;entryY=0.5;" edge="1" parent="1" source="owed" target="broker">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="730" y="980" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-note" value="Event: the note -&lt;br&gt;guest email, room, dates" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=1;dashPattern=1 4;strokeColor=#3d7542;fontColor=#3d7542;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="broker" target="tell">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1110" y="790" />
+              <mxPoint x="1520" y="790" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-emails" value="Write: the note id - into&lt;br&gt;the booking team's database" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=0;strokeColor=#c0392b;fontColor=#c0392b;exitX=0;exitY=0.82;entryX=0.5;entryY=1;" edge="1" parent="1" source="tell" target="emails-today">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1260" y="660" />
+              <mxPoint x="1260" y="495" />
+              <mxPoint x="730" y="495" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-home" value="belongs to the&lt;br&gt;marketing team" style="html=1;whiteSpace=wrap;fontColor=#173650;fontSize=18;strokeColor=#173650;edgeStyle=orthogonalEdgeStyle;rounded=0;endArrow=block;endFill=1;strokeWidth=2;labelBackgroundColor=#f5fafc;fontSize=16;dashed=1;dashPattern=8 6;strokeColor=#c0392b;fontColor=#c0392b;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="emails-today" target="emails-home">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1040" y="415" />
+              <mxPoint x="1040" y="240" />
             </Array>
           </mxGeometry>
         </mxCell>

@@ -46,3 +46,18 @@ In our app the email is sent by `notifications/internal/EmailNotificationSender`
 | What a mistake can stop | Anything | Anything that brings the process down | Bookings - the very thing the change is about, in every way |
 
 Microservices help the email change only: it lives in a part the booking does not need in order to finish, so a separate program spares the bookings a restart every week. The overlap rule lives in the part that takes bookings, so the bookings restart in all three ways, and splitting spares only the email loop - once a month.
+
+## Who owns what
+
+Drawn on the page "Service boundaries" in [diagrams.drawio](../diagrams.drawio). The booking team owns everything a booking needs in order to finish; the marketing team owns what the guest is told and when.
+
+| Capability | Module | Owner | Data it owns | What it needs from others | How it gets it |
+|---|---|---|---|---|---|
+| Sell each room once | Rooms, Reservations (and the saga in `api/`) | booking team | rooms, reservations, saga_runs, idempotency_keys, clashes | the deposit | a call, in the same process, to Payments |
+| Take and refund deposits | Payments (`CardCompany`) | booking team | none of its own: the card company keeps accounts and charges; saga_runs keeps `c-R<n>` and `r-R<n>` | the guest's money | a call to the card company, waiting for its answer |
+| Remember that an email is owed | the outbox and its relay (code in `notifications/internal`) | booking team | outbox | - | the saga writes the note in the transaction that confirms the booking |
+| Tell the guest | Notifications (`EmailService`) | marketing team | emails | the guest's email, the room and the dates | an event: the note on the broker's `notes` stream |
+
+On the wrong side of the line: `emails`. The email service writes it, but it sits in the booking team's database, next to `reservations`. Nothing in the code stops either side from reading or changing the other's tables: the three architecture tests guard packages, not tables.
+
+The outbox is the booking team's even though its code lives in Notifications: it has to commit with the reservation, or the email owed after a crash is lost again (P12c Step 1).
