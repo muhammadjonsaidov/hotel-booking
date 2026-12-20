@@ -373,3 +373,5 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - The sheet's checks before leaving, on the stack from Step 5 plus that burst: 49 green (the sheet's 48 plus one); `SELECT count(*) FROM outbox WHERE NOT sent` 0, 31 notes and 31 emails rows, each note once; the in-tray empty (Step 4's stuck R103 lived in the databases Step 5 recreated, and is recorded in [saga-trace.md](../measurements/saga-trace.md)); every account adds up - 500 (Ali 100) minus charges plus refunds - none off; outbox-trace, saga-trace, clash-report and ADR-008 present.
 - The folder matches the sheet's Java tree, with our usual differences: documents in `docs/adr/`, `docs/design/`, `docs/measurements/`; `build.gradle.kts` instead of `pom.xml`; and the extra test files `BookingNotificationTests`, `BookingServiceTestSupport` and `FakeNotificationSender`.
 - P13 starts from this folder.
+
+# P13 design notes
