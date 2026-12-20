@@ -375,3 +375,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - P13 starts from this folder.
 
 # P13 design notes
+
+## Step 1: what runs, and who writes what
+
+- Booked Maya's R7 on empty databases (`201`, R101) and read every store: 7 tables in the hotel database, 2 at the card company, one note in the broker, three kinds of key in the cache. The inventory is in [service-boundaries.md](service-boundaries.md).
+- Our additions to the sheet's table: the cache's `availability:written-at` key (the P12 fix), and a fifth writer to the hotel database - the hourly thread that deletes idempotency keys older than 24 h (the fix after P11).
+- In the code, `saga_runs` is written from `api/` and the outbox row from the Notifications module, both inside the booking's transaction; `emails` is written only by the email service.
