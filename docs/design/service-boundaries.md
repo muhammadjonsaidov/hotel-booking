@@ -33,7 +33,7 @@ Four parts of one program write to the hotel database: the API, the saga, the re
 | Who must agree on the day | Everybody | The booking team and marketing | Marketing alone |
 | What a mistake can stop | Anything | Anything that brings the process down | Emails, which can wait (Step 4) |
 
-In our app the wording lives in `notifications/internal/EmailService`. A new wording touches only that file. A spa link that needs data the note does not carry (today: room, dates, guest email, reservation id) would also change the note's payload, which the saga writes - then the booking team is in the change after all.
+In our app the email is sent by `notifications/internal/EmailNotificationSender`, called from `EmailService` - a simulated sender with no wording yet, so a real one would be written there. A new wording touches only those files. A spa link that needs data the note does not carry (today: room, dates, guest email, reservation id) would also change the note's payload, which the saga writes - then the booking team is in the change after all.
 
 ### The booking team changes the rule for overlapping stays (monthly)
 
