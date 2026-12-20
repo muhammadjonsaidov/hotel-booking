@@ -81,3 +81,15 @@
 | Response | Complete the same useful work correctly while consuming less energy. |
 | Measure | At least 20% fewer watt-hours per 1,000 completed searches than the baseline. |
 | Checked in | Planned caching comparisons and energy measurements. |
+
+## S7 · Release independence: an email change does not restart bookings
+
+| Part | S7 |
+| --- | --- |
+| Source | The hotel's marketing team. |
+| Stimulus | Changes the wording of the confirmation email. |
+| Environment | Every week, while guests are booking. |
+| Artifact | The Notifications module and the program that runs it. |
+| Response | The new email is live the same day; the booking API keeps answering. |
+| Measure | 0 restarts of the booking API for an email change. |
+| Checked in | P13 (scored in [the scorecard](scorecard.md)); P17 (built). Today it fails: every email change restarts the one program. |

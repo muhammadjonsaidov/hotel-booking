@@ -15,9 +15,10 @@ Everything written about the hotel booking app, grouped by the question it answe
 | Document | Contents |
 | --- | --- |
 | [Requirements](design/requirements.md) | The booking rules for version 1 and the examples that check them. |
-| [Quality scenarios](design/quality-scenarios.md) | Who cares about the app, and measurable targets for speed, safety and change. Planned targets are kept apart from targets that are already checked. |
+| [Quality scenarios](design/quality-scenarios.md) | Who cares about the app, and measurable targets for speed, safety and change. Planned targets are kept apart from targets that are already checked. S7 (release independence) added in P13. |
 | [Business contexts](design/contexts.md) | The hotel vocabulary, which context owns each rule, and the contracts between contexts. |
 | [Service boundaries](design/service-boundaries.md) | P13: what runs, who writes each table, who owns what, and what fails with what - the evidence for ADR-009. |
+| [Scorecard](design/scorecard.md) | P13: staying one app, taking Payments out and taking Notifications out, scored against S1-S7 and counted in programs, databases and restarts. |
 | [Design notes](design/design-notes.md) | A running log, one section per session (P03 onwards): method responsibilities, booking traces, refactorings, and what each step changed and why. |
 
 ## Decisions (ADRs)

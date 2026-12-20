@@ -398,3 +398,9 @@ Left as the sheets decided: a retry answers `notificationFailed: false` and `Con
 - Broker stopped: R102 `201` in 0.018 s, note 9002 unsent until about 2 s after the broker came back, then emailed. Card company stopped: R103 `503 DepositUnconfirmed` in 4.0 s, Cancelled at once, `compensating` until the app restarted and voided `c-R103`. Recorded in [service-boundaries.md](service-boundaries.md).
 - Ours took 4.0 s, not the sheet's 6: the payments pool waits 2 s for a connection (`Main`), once for the charge and once for the refund the saga tries straight after.
 - The in-tray is empty after the restart; Nora's balance 260.00, one charge (R102) and one void (R103).
+
+## Step 5: the scorecard
+
+- S7 (release independence: 0 restarts of the booking API for an email change) added to [quality-scenarios.md](quality-scenarios.md); today it fails.
+- [scorecard.md](scorecard.md): all three columns scored S1-S7 with a reason in every cell, from a stated plan of 4 email changes and 1 booking-rule change a month. Totals: stay −1, Payments out −4, Notifications out 0. Notifications out wins on S7 and S3 and loses S4 and S6.
+- S3 used the Step 4 evidence: the broker is already outside the booking's failure domain, so the split's gain on S3 is only the process (a crash in the email loop), not the broker.
