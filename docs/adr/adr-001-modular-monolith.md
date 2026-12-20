@@ -2,6 +2,8 @@
 
 Status: Accepted, 1 November 2026
 
+Revisited in [ADR-009](adr-009-notifications-service.md) (P13): Notifications is to leave as its own service; Rooms, Reservations and Payments stay in one app.
+
 ## Context
 
 One small team builds and releases the whole app. The hotel has four business areas: Rooms, Reservations, Payments and Notifications. The most important quality scenarios are S2 (no double booking) and S3 (a failed message keeps the booking). No module currently needs an independent release schedule or independent scaling.

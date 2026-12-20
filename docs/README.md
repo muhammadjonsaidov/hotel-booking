@@ -35,6 +35,7 @@ Each record has the same shape: Status, Context, Decision, Consequences and the 
 | [006](adr/adr-006-read-replica.md) | Send reads that may be a moment old to a streaming replica; keep a guest's own reads on the primary for 5 seconds. | [Replica lag](measurements/replica-lag.md) |
 | [007](adr/adr-007-two-phase-commit.md) | *Superseded by 008.* Commit a booking and its deposit in two databases together with two-phase commit; finish stuck promises from the decisions table. | [Two databases](measurements/two-databases.md), [two-phase cost](measurements/two-phase-cost.md) |
 | [008](adr/adr-008-sagas-and-one-database.md) | Which jobs stay inside one database (no double booking, cancel) and which cross systems: the booking and its card-company deposit as an orchestrated saga with an in-tray, the email through an outbox, the special request with version vectors. | [Saga trace](measurements/saga-trace.md), [outbox trace](measurements/outbox-trace.md), [clash report](measurements/clash-report.md) |
+| [009](adr/adr-009-notifications-service.md) | Take Notifications out as its own service with its own database for `emails`; the outbox and relay stay with the booking; Rooms, Reservations and Payments stay one app. | [Scorecard](design/scorecard.md), [service boundaries](design/service-boundaries.md) |
 
 ## Measurements, traces and experiments
 
